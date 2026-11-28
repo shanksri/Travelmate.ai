@@ -20,6 +20,8 @@ from typing import Any, Protocol
 import openai
 from pydantic import BaseModel
 
+from app.usage import check_token_budget, record_chat
+
 logger = logging.getLogger(__name__)
 
 
@@ -121,12 +123,21 @@ class OpenAILLM:
     ) -> Iterator[str]:
         """The same call as `complete`, yielding the answer's text as it's
         generated. Used by the itinerary agent so the page can show each day
-        as soon as it's written (app/agent/stream_json.py)."""
+        as soon as it's written (app/agent/stream_json.py).
+
+        The tokens used arrive in one last chunk with no text, and are
+        recorded (app/usage.py) once the answer has been read to the end."""
+        check_token_budget()
         response = self._client.chat.completions.create(
-            stream=True, **self._request(system, user, json_mode, schema)
+            stream=True,
+            stream_options={"include_usage": True},
+            **self._request(system, user, json_mode, schema),
         )
+        usage = None
         try:
             for chunk in response:
+                if getattr(chunk, "usage", None) is not None:
+                    usage = chunk.usage
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
@@ -140,6 +151,10 @@ class OpenAILLM:
             close = getattr(response, "close", None)
             if close is not None:
                 close()
+            if usage is not None:
+                record_chat(self._model, usage)
+            else:
+                logger.info("usage: none reported for a %s answer stopped early", self._model)
 
     def complete(
         self,
@@ -149,9 +164,13 @@ class OpenAILLM:
         json_mode: bool = False,
         schema: type[BaseModel] | None = None,
     ) -> str:
+        """One answer. Not sent if the run's token budget has no room for it
+        (app/usage.py): `TokenBudgetExceeded` instead."""
+        check_token_budget()
         response = self._client.chat.completions.create(
             **self._request(system, user, json_mode, schema)
         )
+        record_chat(self._model, getattr(response, "usage", None))
         message = response.choices[0].message
         refusal = getattr(message, "refusal", None)
         if refusal:

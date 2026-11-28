@@ -1,4 +1,5 @@
 import logging
+import uuid
 from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException, status
@@ -17,20 +18,30 @@ from app.api.schemas import (
     TripHistoryResponse,
     TripListResponse,
 )
+from app.core.config import get_settings
 from app.models.itinerary import PlannedTrip
 from app.store import get_store
+from app.usage import attach_trip, log_summary, usage_scope
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/trips", tags=["trips"])
 
 
-def _run(planning_call: Callable[[], PlannedTrip]) -> PlanTripResponse:
+def _run(planning_call: Callable[[], PlannedTrip], kind: str = "plan") -> PlanTripResponse:
     """Shared plumbing for the entry points below: run the call, translate
-    the ways it can fail into HTTP errors, save what succeeds."""
-    trip = run_translating_errors(planning_call)
-    get_store().save(trip)
-    return PlanTripResponse(trip=trip)
+    the ways it can fail into HTTP errors, save what succeeds. Its OpenAI
+    calls are recorded as one run, `<kind>:<id>` (app/usage.py), with the
+    per-plan token budget."""
+    run = f"{kind}:{uuid.uuid4().hex[:12]}"
+    try:
+        with usage_scope(run, token_budget=get_settings().plan_token_budget):
+            trip = run_translating_errors(planning_call)
+        get_store().save(trip)
+        attach_trip(run, trip.id)
+        return PlanTripResponse(trip=trip)
+    finally:
+        log_summary(run)
 
 
 @router.post("/plan", response_model=PlanTripResponse)
@@ -82,7 +93,7 @@ def revise_plan(
     if previous is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No trip {thread_id}")
 
-    response = _run(lambda: revise_trip(previous, payload.change_request))
+    response = _run(lambda: revise_trip(previous, payload.change_request), kind="revision")
     remember_in_background(traveller_id, payload.change_request, response.trip)
     return response
 

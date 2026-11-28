@@ -16,6 +16,7 @@ from app.providers.aviationstack import fetch_flights
 from app.providers.mcp_runtime import shutdown_mcp_runtime
 from app.providers.tavily import fetch_search
 from app.store import get_store
+from app.usage_store import get_usage_store
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -29,11 +30,12 @@ async def lifespan(app: FastAPI):
     # fail the container immediately, not the first trip a user plans.
     # The same goes for the revision agent's memory (its checkpoint tables)
     # the long-term memory and the itinerary draft cache (pgvector and their
-    # tables).
+    # tables), and the usage ledger.
     get_store()
     get_checkpointer()
     get_memory_store()
     get_draft_store()
+    get_usage_store()
     yield
     # Close the long-lived MCP sessions (app/providers/mcp_runtime.py) and
     # the checkpointer's database connections.

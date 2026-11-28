@@ -42,6 +42,15 @@ class Settings(BaseSettings):
     # response before the run fails outright.
     max_itinerary_retries: int = 2
 
+    # OpenAI tokens (in and out) one plan or one revision may spend
+    # (app/usage.py). A call that would likely pass it isn't sent, and the
+    # plan stops with an error instead. In the evals a five-day trip used
+    # 7,000-12,500 tokens and a revision up to about 15,000; one itinerary
+    # attempt for the longest trip can reach 20,000 (max_tokens out). So a
+    # normal trip keeps all its retries, and the longest stops after two
+    # attempts rather than paying for a third. 0 turns it off.
+    plan_token_budget: int = 50_000
+
     # "mock" serves deterministic travel data so the agent runs without any
     # third-party keys. "live" swaps in real provider clients.
     provider: Literal["mock", "live"] = "mock"

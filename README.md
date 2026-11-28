@@ -127,6 +127,26 @@ be personal. Only the page's jobs use it, so the evals always test the model.
 To see the drafts:
 `docker compose exec db psql -U travelmate -c "SELECT id, key, soft_text, hits FROM itinerary_drafts"`.
 
+**Usage and cost** (`app/usage.py`, `app/usage_store.py`). Every OpenAI call,
+chat or embedding, is recorded in an `llm_usage` table as it returns: the
+run (`job:…` for a plan from the page, `ask:…`, `revision:…`, `memory:…`,
+`plan:…`), the graph step, the model, input, cached-input and output tokens, and the
+cost in dollars at list prices. Once a run's trip is saved, its id goes on
+the rows. The server log ends each run with a one-line total, step by step.
+
+What one trip cost to plan:
+`docker compose exec db psql -U travelmate -c "SELECT step, model, sum(input_tokens), sum(output_tokens), sum(cost_usd) FROM llm_usage WHERE trip_id = '<trip id>' GROUP BY step, model"`.
+
+**Token budget.** Each plan, and each revision, may spend
+`TRAVELMATE_PLAN_TOKEN_BUDGET` tokens (default 50,000; a five-day trip uses
+about 7,000–12,500). Before every chat call, `OpenAILLM` checks the run's
+running total. A call isn't sent if the budget is spent, or if this step's
+last call, made again, would pass it, which is what a retry is. The plan
+then stops with a 503: "Stopped before finishing, to keep the cost down: it
+had used 44,000 of its 50,000 OpenAI tokens, and the next call would need
+about 20,000 more." A call already sent always finishes, so a run can end a
+little over.
+
 **Streaming.** The page starts a job (`POST /jobs`) and gets its id at once,
 then listens to `GET /jobs/{id}/events` (Server-Sent Events). The job runs
 the ask graph on a server thread (`app/jobs.py`) and records each step as it
@@ -385,6 +405,8 @@ loop for a tea house while leaving the newly added day-3 activity in place.
 | `app/agent/draft_cache.py` | `DraftCache` — reuses the itinerary days written for an earlier request that means the same |
 | `app/draft_store.py` | Where those drafts live: pgvector in Postgres (hand-written SQL), or in process for tests |
 | `app/embeddings.py` | Text as vectors (`OpenAIEmbedder`), cosine similarity, pgvector's text form |
+| `app/usage.py` | Records every OpenAI call's tokens and cost, labelled with its run and graph step; the price table; each run's token budget |
+| `app/usage_store.py` | The usage ledger (`llm_usage`): Postgres, or in process for tests |
 | `app/agent/assistant.py` | `answer_prompt()` — behind `POST /ask`: plans a trip, or answers a places or route request from Google Maps |
 | `app/providers/google_maps.py` | MCP client to Google's Maps Grounding Lite: `search_places`, `compute_route` |
 | `app/providers/` | The travel data seam (`TravelProvider` Protocol) |
@@ -758,6 +780,7 @@ Every setting is an environment variable prefixed `TRAVELMATE_`, or a line in
 | `TRAVELMATE_TEMPERATURE` | `0.3` | |
 | `TRAVELMATE_MAX_TOKENS` | `16000` | Per LLM call. Deliberately generous — OpenAI bills by tokens actually generated, not this ceiling, and a longer or packed-pace itinerary can genuinely need more than a few thousand tokens. Too low and JSON mode's one failure mode (a response cut off mid-generation) starts happening under real use; see Known issues below. |
 | `TRAVELMATE_MAX_ITINERARY_RETRIES` | `2` | Extra attempts after a schema-invalid (or day-count-wrong) itinerary |
+| `TRAVELMATE_PLAN_TOKEN_BUDGET` | `50000` | OpenAI tokens, in and out, one plan or revision may spend. A call likely to pass it isn't sent, and the plan stops with a 503 instead. A normal trip keeps every retry; the longest trips stop after two itinerary attempts. `0` turns it off. |
 | `TRAVELMATE_PROVIDER` | `mock` | `mock` or `live` |
 | `TRAVELMATE_STORE` | `memory` | `memory` or `postgres` |
 | `TRAVELMATE_DATABASE_URL` | `postgresql+psycopg://travelmate:travelmate@localhost:5433/travelmate` | Only read when `TRAVELMATE_STORE=postgres` |

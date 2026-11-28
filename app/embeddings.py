@@ -11,6 +11,8 @@ from typing import Protocol
 
 import openai
 
+from app.usage import record_embedding
+
 # What text-embedding-3-small returns, and the size of the database columns
 # (`vector(1536)`). Every text-embedding-3 model can be asked for this size.
 EMBEDDING_DIMENSIONS = 1536
@@ -31,6 +33,7 @@ class OpenAIEmbedder:
         response = self._client.embeddings.create(
             model=self._model, input=texts, dimensions=EMBEDDING_DIMENSIONS
         )
+        record_embedding(self._model, getattr(response, "usage", None))
         return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
 
 

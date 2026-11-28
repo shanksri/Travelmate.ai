@@ -492,3 +492,90 @@ def test_ask_turns_a_refused_request_into_a_422_with_the_reason(client, monkeypa
 
     assert response.status_code == 422
     assert response.json()["detail"] == "This only plans trips. It asks for a poem."
+
+
+# --- the usage ledger ----------------------------------------------------------------
+
+
+def test_a_revisions_calls_are_recorded_as_one_run_tied_to_the_new_version(
+    client, trip_request, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.usage import record_chat
+    from app.usage_store import get_usage_store
+
+    get_store().save(sample_planned_trip(trip_request, trip_id="u-v1", thread_id="u"))
+
+    def fake_revise(previous, change):
+        record_chat("gpt-4o", SimpleNamespace(prompt_tokens=2000, completion_tokens=300,
+                                              prompt_tokens_details=None))
+        return sample_planned_trip(trip_request, trip_id="u-v2", thread_id="u", version=2)
+
+    monkeypatch.setattr("app.api.routes.trips.revise_trip", fake_revise)
+
+    response = client.post("/trips/u/revise", json={"change_request": "add a beach day"})
+
+    assert response.status_code == 200
+    [row] = [r for r in get_usage_store().rows if r.model == "gpt-4o"]
+    assert row.run.startswith("revision:")
+    assert row.trip_id == "u-v2"
+
+
+def test_asks_calls_are_recorded_as_one_run_tied_to_its_trip(client, trip_request,
+                                                             monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agent.assistant import Answer
+    from app.usage import record_chat
+    from app.usage_store import get_usage_store
+
+    def fake_answer(prompt, **kw):
+        record_chat("gpt-4o-mini", SimpleNamespace(prompt_tokens=1000, completion_tokens=100,
+                                                   prompt_tokens_details=None))
+        return Answer(kind="trip", trip=sample_planned_trip(trip_request, trip_id="ask-u"))
+
+    monkeypatch.setattr("app.api.routes.ask.answer_prompt", fake_answer)
+
+    client.post("/ask", json={"prompt": "4 days in Lisbon"})
+
+    [row] = get_usage_store().rows
+    assert row.run.startswith("ask:")
+    assert row.trip_id == "ask-u"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "body"),
+    [
+        ("/ask", {"prompt": "4 days in Lisbon"}),
+        ("/trips/b/revise", {"change_request": "add a beach day"}),
+    ],
+)
+def test_a_plan_past_its_token_budget_is_a_503_and_saves_nothing(
+    endpoint, body, client, trip_request, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.core.config import get_settings
+    from app.usage import check_token_budget, record_chat
+
+    get_store().save(sample_planned_trip(trip_request, trip_id="b-v1", thread_id="b"))
+    settings = get_settings().model_copy(update={"plan_token_budget": 1500})
+    monkeypatch.setattr("app.api.routes.ask.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.routes.trips.get_settings", lambda: settings)
+
+    def two_calls(*args, **kwargs):
+        for _ in range(2):  # the second would take the run to 2,000
+            check_token_budget()
+            record_chat("gpt-4o-mini", SimpleNamespace(
+                prompt_tokens=900, completion_tokens=100, prompt_tokens_details=None))
+        raise AssertionError("the second call was sent")
+
+    monkeypatch.setattr("app.api.routes.ask.answer_prompt", two_calls)
+    monkeypatch.setattr("app.api.routes.trips.revise_trip", two_calls)
+
+    response = client.post(endpoint, json=body)
+
+    assert response.status_code == 503
+    assert "it had used 1,000 of its 1,500 OpenAI tokens" in response.json()["detail"]
+    assert [trip.id for trip in get_store().list_versions("b")] == ["b-v1"]

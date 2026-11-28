@@ -15,6 +15,7 @@ from app.agent.errors import PlanningError
 from app.agent.prompt_parser import PromptParseError, RequestRefused
 from app.agent.reviser import RevisionDeclined, RevisionError
 from app.providers.google_maps import GoogleMapsError
+from app.usage import TokenBudgetExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,13 @@ def describe_error(exc: Exception) -> tuple[int, str] | None:
         return status.HTTP_502_BAD_GATEWAY, f"OpenAI API error: {exc.message}"
     if isinstance(exc, openai.APIConnectionError):
         return status.HTTP_504_GATEWAY_TIMEOUT, "Could not reach the OpenAI API."
+    if isinstance(exc, TokenBudgetExceeded):
+        # Our own limit, not OpenAI's (TRAVELMATE_PLAN_TOKEN_BUDGET); nothing
+        # past it was sent, and nothing is saved.
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"Stopped before finishing, to keep the cost down: {exc}.",
+        )
     if isinstance(exc, PlanningError):
         logger.error("planning failed: %s", exc)
         return status.HTTP_502_BAD_GATEWAY, f"The planner did not finish: {exc}"

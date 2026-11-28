@@ -3,6 +3,7 @@ them. The LLM is scripted and streams its answers in small chunks, as the
 real one does; travel data is the mock provider; Google Maps is faked."""
 
 import json
+import logging
 import threading
 from datetime import date
 
@@ -92,7 +93,7 @@ def maps(monkeypatch):
 
 
 def run(llm, prompt="2 days in Kerala from Delhi", *, memory=None, traveller_id=None,
-        draft_cache=None, **choice_overrides):
+        draft_cache=None, token_budget=None, **choice_overrides):
     job = jobs.Job(id="test")
     saved = []
 
@@ -101,7 +102,8 @@ def run(llm, prompt="2 days in Kerala from Delhi", *, memory=None, traveller_id=
 
     jobs.run_ask(job, prompt, choices(**choice_overrides), provider=MockTravelProvider(),
                  llm=llm, max_itinerary_retries=2, save_trip=save, memory=memory,
-                 traveller_id=traveller_id, draft_cache=draft_cache)
+                 traveller_id=traveller_id, draft_cache=draft_cache,
+                 token_budget=token_budget)
     return job, saved
 
 
@@ -569,3 +571,70 @@ def test_without_a_cache_the_days_are_always_written(maps):
     run(llm)
 
     assert [call for call in llm.calls if ITINERARY_AGENT_SYSTEM in call["system"]]
+
+
+# --- the usage ledger ----------------------------------------------------------------
+
+
+def test_every_call_of_a_plan_is_recorded_against_the_job_and_its_trip(maps, caplog):
+    from types import SimpleNamespace
+
+    from app.usage import record_chat
+    from app.usage_store import get_usage_store
+
+    class MeteredLLM(StreamingFakeLLM):
+        """Reports tokens for each answer, as OpenAILLM does."""
+
+        def complete(self, **kwargs):
+            answer = super().complete(**kwargs)
+            record_chat("gpt-4o-mini", SimpleNamespace(
+                prompt_tokens=1000, completion_tokens=100, prompt_tokens_details=None))
+            return answer
+
+    llm = MeteredLLM(by_system=trip_llm().by_system_queues())
+
+    with caplog.at_level(logging.INFO, logger="app.usage"):
+        job, saved = run(llm)
+
+    [(trip, _)] = saved
+    rows = get_usage_store().for_run("job:test")
+    assert [row.step for row in rows] == [
+        "interpret", "plan_route", "flight_agent", "itinerary_agent", "final_response_agent",
+    ]
+    assert {row.trip_id for row in rows} == {trip.id}
+    assert "usage: job:test: 5 call(s), 5,000 tokens in (0 cached), 500 out" in caplog.text
+
+
+def test_a_retry_past_the_plans_token_budget_ends_the_job_unsent(maps):
+    from types import SimpleNamespace
+
+    from app.usage import check_token_budget, record_chat
+
+    class MeteredLLM(StreamingFakeLLM):
+        """Checks the budget and reports tokens, as OpenAILLM does: 1,000 a
+        call, 6,000 for the itinerary."""
+
+        def complete(self, **kwargs):
+            check_token_budget()
+            answer = super().complete(**kwargs)
+            tokens = 6000 if ITINERARY_AGENT_SYSTEM in kwargs["system"] else 1000
+            record_chat("gpt-4o-mini", SimpleNamespace(
+                prompt_tokens=tokens, completion_tokens=0, prompt_tokens_details=None))
+            return answer
+
+    wrong = _days(["Kochi"])  # one day for a two-day trip: rejected
+    llm = MeteredLLM(by_system=trip_llm(
+        itinerary_answers=[wrong, _days(["Kochi", "Munnar"])]).by_system_queues())
+
+    # Parsing, the route and the flights: 3,000. The first attempt: 9,000.
+    # A second would take the run to 15,000.
+    job, saved = run(llm, token_budget=12_000)
+
+    error = next(e for e in job.events if e["type"] == "error")
+    assert error["status"] == 503
+    assert error["detail"] == (
+        "Stopped before finishing, to keep the cost down: it had used 9,000 of its "
+        "12,000 OpenAI tokens, and the next call would need about 6,000 more."
+    )
+    assert saved == [] and types(job)[-1] == "done"
+    assert sum(ITINERARY_AGENT_SYSTEM in call["system"] for call in llm.calls) == 1

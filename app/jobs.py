@@ -48,6 +48,7 @@ from app.agent.events import JobCancelled
 from app.agent.graph import build_ask_graph
 from app.agent.state import PageChoices, initial_ask_state
 from app.api.errors import describe_error
+from app.usage import attach_trip, log_summary, usage_scope
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +150,26 @@ def run_ask(
     memory=None,
     traveller_id: str | None = None,
     draft_cache=None,
+    token_budget: int | None = None,
 ) -> None:
     """Stream the ask graph into `job`. Never raises: a failure becomes an
-    `error` event, and the job always ends with `done`."""
+    `error` event, and the job always ends with `done`.
+
+    Every OpenAI call the run makes is recorded as `job:<id>`
+    (app/usage.py), and the saved trip is noted on those rows. With a
+    `token_budget`, a call that would take the run past it isn't sent, and
+    the job ends with an error instead."""
+    run = f"job:{job.id}"
+    with usage_scope(run, token_budget=token_budget):
+        _stream_ask(job, prompt, choices, provider=provider, llm=llm,
+                    max_itinerary_retries=max_itinerary_retries, save_trip=save_trip,
+                    route_model=route_model, memory=memory, traveller_id=traveller_id,
+                    draft_cache=draft_cache, run=run)
+    log_summary(run)
+
+
+def _stream_ask(job, prompt, choices, *, provider, llm, max_itinerary_retries, save_trip,
+                route_model, memory, traveller_id, draft_cache, run) -> None:
     graph = build_ask_graph(
         provider, llm, max_itinerary_retries, route_model, memory, draft_cache
     )
@@ -180,6 +198,7 @@ def run_ask(
                     # the `trip` event finds it in the store.
                     save_trip(update["trip"])
                     trip_saved = True
+                    attach_trip(run, update["trip"].id)
                 for event in _events_for(step, update or {}):
                     job.add(event)
     except JobCancelled:
@@ -236,6 +255,7 @@ def start_ask_job(prompt: str, choices: PageChoices, traveller_id: str | None = 
             "memory": memory,
             "traveller_id": traveller_id,
             "draft_cache": get_draft_cache(),
+            "token_budget": settings.plan_token_budget,
         },
         name=f"job-{job.id}",
         daemon=True,

@@ -251,3 +251,26 @@ def test_cosine_similarity():
 
 def test_vectors_go_to_postgres_in_pgvector_text_form():
     assert vector_literal([0.5, -1, 2.25]) == "[0.5,-1.0,2.25]"
+
+
+def test_remembering_is_recorded_as_its_own_run_tied_to_the_trip(store, embedder,
+                                                                 trip_request):
+    from types import SimpleNamespace
+
+    from app.usage import record_chat
+    from app.usage_store import get_usage_store
+
+    class MeteredLLM(FakeLLM):
+        def complete(self, **kwargs):
+            record_chat("gpt-4o-mini", SimpleNamespace(
+                prompt_tokens=500, completion_tokens=40, prompt_tokens_details=None))
+            return super().complete(**kwargs)
+
+    memory = LongTermMemory(store, embedder, MeteredLLM(by_system={MEMORY_SYSTEM: [answer()]}),
+                            min_similarity=0.2)
+
+    remember_in_background(ME, "we're vegetarian", sample_planned_trip(trip_request),
+                           memory).join(5)
+
+    [row] = get_usage_store().rows
+    assert (row.run, row.step, row.trip_id) == ("memory:abc123", "remember", "abc123")

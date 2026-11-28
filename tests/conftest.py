@@ -159,6 +159,16 @@ def _fresh_long_term_memory():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_usage_ledger():
+    """The usage ledger is a process-wide singleton too."""
+    from app.usage_store import get_usage_store
+
+    get_usage_store.cache_clear()
+    yield
+    get_usage_store.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_draft_cache():
     """And so is the itinerary draft cache's store."""
     from app.agent.draft_cache import get_draft_cache

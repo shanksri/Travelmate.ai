@@ -4,13 +4,16 @@
 callers that only want trips. This one lets the sentence decide.
 """
 
-from fastapi import APIRouter, HTTPException, status
+import uuid
+
+from fastapi import APIRouter
 
 from app.agent.assistant import Answer, answer_prompt
-from app.agent.prompt_parser import PromptParseError
 from app.api.errors import run_translating_errors
 from app.api.schemas import PlanFromPromptRequest
+from app.core.config import get_settings
 from app.store import get_store
+from app.usage import attach_trip, log_summary, usage_scope
 
 router = APIRouter(tags=["ask"])
 
@@ -22,23 +25,28 @@ def ask(payload: PlanFromPromptRequest) -> Answer:
 
     Only trips are saved. Places and routes are shown live: Google's terms
     for Maps Grounding Lite forbid storing its results.
-    """
-    try:
-        answer = run_translating_errors(
-            lambda: answer_prompt(
-                payload.prompt,
-                include_flights=payload.include_flights,
-                include_hotels=payload.include_hotels,
-                include_restaurants=payload.include_restaurants,
-                start_date=payload.start_date,
-                end_date=payload.end_date,
-            )
-        )
-    except PromptParseError as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Couldn't understand that request: {exc}"
-        ) from exc
 
-    if answer.trip is not None:
-        get_store().save(answer.trip)
-    return answer
+    Its OpenAI calls are recorded as one run, `ask:<id>` (app/usage.py),
+    with the per-plan token budget.
+    """
+    run = f"ask:{uuid.uuid4().hex[:12]}"
+    try:
+        with usage_scope(run, token_budget=get_settings().plan_token_budget):
+            answer = run_translating_errors(
+                lambda: answer_prompt(
+                    payload.prompt,
+                    include_flights=payload.include_flights,
+                    include_hotels=payload.include_hotels,
+                    include_restaurants=payload.include_restaurants,
+                    start_date=payload.start_date,
+                    end_date=payload.end_date,
+                ),
+                # "Couldn't understand that request: …", a 422.
+                parse_errors=True,
+            )
+        if answer.trip is not None:
+            get_store().save(answer.trip)
+            attach_trip(run, answer.trip.id)
+        return answer
+    finally:
+        log_summary(run)

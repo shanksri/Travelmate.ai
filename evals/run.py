@@ -27,10 +27,6 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-# US dollars per million tokens (input, output), at list prices when this was
-# written. Only for the cost estimate; update if they change.
-PRICES = {"gpt-4o-mini": (0.15, 0.60), "gpt-4o": (2.50, 10.00)}
-
 RESULTS_DIR = Path(__file__).parent / "results"
 
 
@@ -57,14 +53,12 @@ class Usage:
 
     @property
     def dollars(self) -> float:
+        # The app's own price table (app/usage.py), so there's one to update.
+        from app.usage import cost_usd
+
         total = 0.0
         for model, (_, tokens_in, tokens_out) in self.by_model.items():
-            price_in, price_out = next(
-                (p for name, p in sorted(PRICES.items(), key=lambda kv: -len(kv[0]))
-                 if model.startswith(name)),
-                (0.0, 0.0),
-            )
-            total += tokens_in / 1e6 * price_in + tokens_out / 1e6 * price_out
+            total += cost_usd(model, tokens_in, 0, tokens_out) or 0.0
         return total
 
 

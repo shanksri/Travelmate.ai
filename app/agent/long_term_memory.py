@@ -54,6 +54,7 @@ from app.core.config import get_settings
 from app.embeddings import Embedder, OpenAIEmbedder
 from app.memory_store import Memory, MemoryStore, get_memory_store
 from app.models.itinerary import PlannedTrip
+from app.usage import usage_scope
 
 logger = logging.getLogger(__name__)
 
@@ -182,10 +183,13 @@ def remember_in_background(
         return None
 
     def run() -> None:
-        try:
-            (memory or get_long_term_memory()).remember(traveller_id, words, trip)
-        except Exception:
-            logger.exception("memory: couldn't remember anything from trip %s", trip.id)
+        # A new thread starts with an empty context, so the calls are
+        # labelled here: their own run, tied to the trip they came from.
+        with usage_scope(f"memory:{trip.id}", trip_id=trip.id, step="remember"):
+            try:
+                (memory or get_long_term_memory()).remember(traveller_id, words, trip)
+            except Exception:
+                logger.exception("memory: couldn't remember anything from trip %s", trip.id)
 
     thread = threading.Thread(target=run, name=f"remember-{trip.id}", daemon=True)
     thread.start()
