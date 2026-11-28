@@ -1562,6 +1562,120 @@ Known limits:
   on dates where the weekday differs.
 - With one user, hits will be rare: mostly the same trip planned again.
 
+## Phase 16 — Cost
+
+### Step 51 · A usage ledger: every OpenAI call's tokens and cost (`0a30039`, 2026-11-29)
+
+The first part of "usage tracking, then a per-plan token budget, then a
+daily spend cap". Until now nothing recorded what a plan cost. Only the
+evals counted tokens, and a failing itinerary could retry three full calls
+unnoticed.
+
+- **Every call is recorded,** wherever it runs. `OpenAILLM.complete`,
+  `OpenAILLM.stream` and `OpenAIEmbedder.embed` each write a row to
+  `llm_usage` as the call returns: model, input tokens, the part served
+  from OpenAI's prompt cache, output tokens, and the cost in dollars.
+- **Streamed answers** now ask for `stream_options={"include_usage":
+  True}`. Their tokens arrive in one last chunk with no text. An answer
+  stopped by the Stop button never gets that chunk, so it records nothing,
+  and the log says so.
+- **Which step:** the top-level graph step, read from LangGraph's own
+  config. Its checkpoint namespace starts with that step's name, even
+  inside a subgraph (`itinerary_agent:…|write_days:…`), so the itinerary
+  agent's retries count against `itinerary_agent`.
+- **Which run:** a context variable set once around the work
+  (`usage_scope`): `job:<id>` in the job, `revision:…` and `plan:…` around
+  the trip endpoints, and `memory:<trip>` in the long-term memory's own
+  thread. Probed before relying on it: LangGraph runs each step in a copy
+  of the caller's context, so the label reaches the parallel flight and
+  hotel steps and the itinerary subgraph. A thread we start ourselves
+  begins empty, which is why the memory sets its own.
+- **Which trip:** once a run's trip is saved, its id is written onto that
+  run's rows, so a trip's cost to plan is one `GROUP BY` (README).
+- **Prices:** one table in `app/usage.py`, checked against OpenAI's list
+  prices on 2026-11-29, with cached input at its own rate. Models match by
+  the longest name prefix, so `gpt-4o-mini-2024-07-18` isn't priced as
+  `gpt-4o`. The evals now use the same table instead of their own copy.
+  The cost is stored with each row, so a later price change doesn't
+  rewrite history.
+- **Recording never breaks a call:** a ledger failure is logged and the
+  answer still comes back.
+- The server log ends each run with one line, for example
+  `job:ab12: 5 call(s), 9,410 tokens in (2,048 cached), 4,310 out, $0.0110
+  (interpret $0.0003, plan_route $0.0078, …)`.
+
+**Found by the live check:** the cost column was first `NUMERIC(12, 6)`, and
+a 9-token embedding ($0.00000018) was stored as 0, so thousands of them
+would have vanished from any total. It's now `NUMERIC(16, 10)`. The
+existing table was empty and was altered in place.
+
+**Verified** with 15 new tests (479 in all):
+- prices, including cached input and dated model names;
+- recording from SDK-shaped responses, plain, streamed and stopped early;
+- embeddings;
+- step names in parallel steps and inside a subgraph;
+- run labels for a job, a revision and the memory, with the trip attached;
+- the summary line, and a broken ledger that doesn't break the call.
+
+Every statement was also run against the real Postgres. Not yet seen on a
+real plan, because the OpenAI account still has no credits.
+
+Next, building on it: a per-plan token budget that stops retries rather
+than spending past it, then a daily spend cap (the sum of today's
+`cost_usd`).
+
+### Step 52 · A token budget for each plan (`0a30039`, 2026-11-29)
+
+The second part. Retries were bounded by count, not cost: the itinerary
+agent gets three attempts, and for the longest trip one attempt can be
+20,000 tokens (16,000 out at most, plus the prompt). Now each run has a
+budget in tokens, `TRAVELMATE_PLAN_TOKEN_BUDGET` (default 50,000).
+
+- **Checked before every chat call,** in one place:
+  `check_token_budget()` (app/usage.py), called by `OpenAILLM.complete` and
+  `.stream` before the request goes out. No retry loop had to change.
+- **Two ways a call is refused:** the run has spent its budget, or this
+  step's last call, made again, would pass it. A retry is exactly that, so
+  the expected cost is known without asking each loop. A step that hasn't
+  called yet only needs room left.
+- **The running total** sits on the run's scope, shared by every step:
+  LangGraph's copies of the context hold the same object, so the parallel
+  flight and hotel steps spend from one budget. It's counted before the
+  ledger write, so a broken ledger can't hide spending. Embeddings count
+  but are never refused.
+- **What the traveller sees:** a 503, on the page or from the API: "Stopped
+  before finishing, to keep the cost down: it had used 9,000 of its 12,000
+  OpenAI tokens, and the next call would need about 6,000 more." Nothing is
+  saved.
+- **The default, from the evals:** a five-day trip used 7,000–12,500
+  tokens, a revision up to about 15,000. At 50,000 a normal trip keeps all
+  its retries. The longest trips stop after two itinerary attempts instead
+  of paying for a third.
+- **It's a budget, not an exact cap:** a call already sent finishes, so a
+  run can end over by part of one call. Two parallel steps can also each
+  start a call with room left for only one.
+
+**Found while wiring it:** `POST /ask` had no usage scope at all. It runs
+the whole graph, but its calls were recorded with no run, and it would have
+skipped the budget. It now has its own run, `ask:<id>`, with the budget,
+and its trip is attached like the others.
+
+**Verified** with 9 new tests (488 in all):
+- a run past its budget sends nothing more, streamed or not;
+- a step can't repeat a call that would pass the budget, but a new step can
+  still call;
+- parallel steps spend from one budget;
+- a budget of 0 is none, and a broken ledger still counts;
+- a job whose itinerary retry would pass the budget ends with the 503
+  message, saves nothing, and makes one itinerary call, not two;
+- `/ask` and `/trips/{id}/revise` both apply the budget, and `/ask` runs are
+  recorded and tied to their trip.
+
+Not yet seen on a real plan, because the OpenAI account has no credits: the
+first call is always allowed, and it's refused by OpenAI.
+
+Next: a daily spend cap (the sum of today's `cost_usd`).
+
 ---
 
 ## Where things stand
@@ -1575,7 +1689,8 @@ Known limits:
 | Travel data | ✅ **Flights and hotels are real** under `TRAVELMATE_PROVIDER=live` (Google Flights and Google Hotels via SerpApi, two accounts, 250 searches/month each), each through a retry and fallback chain and labelled with where it came from. A route step picks the towns and airports first; hotels are searched per town, 3★ and up, no hostels. Attractions and weather have no real source and are no longer used. `.env` is on `live` |
 | MCP | ✅ Three clients (SerpApi — flights; Google Maps Grounding Lite — places and routes; Tavily — standalone), two servers (AviationStack — now keyless, weather) |
 | Currency | ✅ Rupee-native, with legacy USD trips preserved |
-| Tests | ✅ 464 passing in Docker, `ruff` clean |
+| Tests | ✅ 488 passing in Docker, `ruff` clean |
+| Cost | ✅ Every OpenAI call's tokens and cost recorded per run, step and trip (Step 51). ✅ A token budget per plan and revision (Step 52). ❌ No daily cap yet |
 | Evals | ✅ 25 cases against the real models (`evals/`), 24 pass; the Kerala monsoon caution needs gpt-4o for the parser (a pending decision) |
 | Memory and caching | ✅ Short-term per agent (Step 45). ✅ Long-term per browser (Step 49): facts about the traveller in pgvector, recalled before each plan. ✅ Semantic cache for itinerary drafts (Step 50), shared across users. Neither yet run with real embeddings (no OpenAI credits) |
 | Guardrails | ✅ Input guardrail in the parser call (refuse not-travel, harmful, impossible; warn on cautions); budget check in code. The app and database listen only on this machine. ❌ No login, rate limits or spend caps yet |
@@ -1651,6 +1766,8 @@ What the review found that isn't built yet, most serious first.
 - **Rate limits and spend caps.** A daily cap on OpenAI calls and SerpApi
   searches, and a warning on the page when the SerpApi quota runs low. A
   multi-town trip uses about 5 searches; each account has 250 a month.
+  The OpenAI side has its ledger now (Step 51): the cap is the sum of
+  today's `cost_usd`.
 - **Production setup.** The compose file is for development (`--reload`,
   weak database password, no HTTPS).
 
