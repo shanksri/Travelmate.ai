@@ -1473,6 +1473,95 @@ every plan. What was checked:
 The cut-off of 0.35 is a guess until real scores are logged. Each recall
 logs every place's score, kept or not.
 
+### Step 50 · A semantic cache for itinerary drafts (`48dfbfe`, 2026-11-28)
+
+The third item of "Memory and caching". The itinerary step is a plan's
+slowest and costliest call (one long answer, 15-25 s). Now, before it
+runs, the cache looks for days already written for a request that means
+the same, from any user.
+
+**Where it runs.** Inside the itinerary step (`build_itinerary_node`), not
+when the request arrives. By then the route is decided. Since Step 46
+every day belongs to a town, so a draft written for "Kochi 2 nights,
+Munnar 3" is useless for "Alleppey 5", however alike the two sentences
+read.
+
+**What "means the same" is.** It has two halves:
+
+- **Exactly the same** (`key`, compared with `=`): everything that shapes
+  the days and that similarity can't be trusted with.
+  - The route: each town and its nights, in order (so the length too).
+    "5 days in Kerala" and "6 days in Kerala" embed almost identically.
+  - The month: Kerala in July is monsoon, in December it isn't.
+  - The pace, the number of travellers (activity costs are for the whole
+    party) and the budget band (`budget_level`, moved to `budget.py`).
+  - When the outbound flight lands and the return leaves, by part of the
+    day, since day 1 starts at landing. Sample flights have no times:
+    "time unknown".
+  - What long-term memory recalled, so a vegetarian's plan only goes to the
+    same facts.
+- **Similar in meaning** (`soft_text`, embedded, pgvector `<=>`): the
+  interests, at least `TRAVELMATE_DRAFT_CACHE_MIN_SIMILARITY` (0.9).
+
+The key is stored as readable JSON, so `psql` shows exactly why two
+requests did or didn't share a draft.
+
+**A check found by reading the itinerary prompt.** It gives the model the
+booked hotel names and flight times, and day 1 may say "check in at Casa
+Vista" or "after your IndiGo flight lands". The next trip may book a
+different hotel or airline. That's the Hotel Meridiana bug again: text
+contradicting what was actually booked. So each draft keeps its trip's
+booking words (hotel names, airlines, departure times). A draft whose
+written text names one the new trip didn't book is not reused.
+
+**On a hit,** the draft moves onto the new dates and is otherwise used as
+written. Its days go to the page as `day` events, as written ones do. The
+step's finished line reads "5 days (reused from a similar trip)" and the
+trace names the entry and its similarity. Flights and hotels are searched
+fresh every time; they're not part of a draft.
+
+**Never cached:**
+- Requests with free-text notes. Notes can be personal ("for my mother's
+  60th"), and a draft written around them mustn't reach someone else.
+- Revisions (`reviser.py`), which have their own path.
+- Anything but the page's jobs. `answer_prompt` (evals, `/ask`) and
+  `plan_trip` (`/trips/plan`, the CLI) get no cache, so the evals always
+  test the model.
+
+Drafts expire after `TRAVELMATE_DRAFT_CACHE_DAYS` (30), since places close
+and openings change. A failed lookup or save is logged and the days are
+written as usual.
+
+**Storage.** `itinerary_drafts` in the same Postgres (`app/draft_store.py`),
+hand-written SQL again. The exact match runs first (`WHERE key = …`, a btree
+index), so only the few rows sharing a key are compared by meaning; no
+vector index is needed. Embedding code shared with the memory moved to
+`app/embeddings.py`, outside `app/agent/`, whose package imports the whole
+graph and would make an import cycle with the stores.
+
+**Fixed while testing:** a reused draft first had each day's town
+overwritten with the route's. The model doesn't always follow the route
+exactly, and the trip the draft was written for kept its towns. With the
+route in the key, the overwrite only made reused days differ from the
+originals, so it was removed.
+
+**Verified** with 19 new tests (464 in all) and against the real pgvector
+in the api container with a word-based embedder, no OpenAI calls:
+- a miss, then saved: the key as JSON, a 1536-dimension embedding, 3 days
+  in JSONB;
+- a hit on other dates with the interests reordered;
+- a miss when the draft names a hotel the new trip didn't book;
+- misses on other interests (0.333), another month, and an expired entry;
+- the hit counted.
+
+Not yet run with real embeddings (the OpenAI account still has no
+credits), so 0.9 is a guess. Every lookup logs its scores.
+
+Known limits:
+- A reused draft keeps its weekday-specific advice ("the Sunday market")
+  on dates where the weekday differs.
+- With one user, hits will be rare: mostly the same trip planned again.
+
 ---
 
 ## Where things stand
@@ -1486,9 +1575,9 @@ logs every place's score, kept or not.
 | Travel data | ✅ **Flights and hotels are real** under `TRAVELMATE_PROVIDER=live` (Google Flights and Google Hotels via SerpApi, two accounts, 250 searches/month each), each through a retry and fallback chain and labelled with where it came from. A route step picks the towns and airports first; hotels are searched per town, 3★ and up, no hostels. Attractions and weather have no real source and are no longer used. `.env` is on `live` |
 | MCP | ✅ Three clients (SerpApi — flights; Google Maps Grounding Lite — places and routes; Tavily — standalone), two servers (AviationStack — now keyless, weather) |
 | Currency | ✅ Rupee-native, with legacy USD trips preserved |
-| Tests | ✅ 445 passing in Docker, `ruff` clean |
+| Tests | ✅ 464 passing in Docker, `ruff` clean |
 | Evals | ✅ 25 cases against the real models (`evals/`), 24 pass; the Kerala monsoon caution needs gpt-4o for the parser (a pending decision) |
-| Memory | ✅ Short-term per agent (Step 45). ✅ Long-term per browser (Step 49): facts about the traveller in pgvector, recalled before each plan. Not yet run with real embeddings (no OpenAI credits) |
+| Memory and caching | ✅ Short-term per agent (Step 45). ✅ Long-term per browser (Step 49): facts about the traveller in pgvector, recalled before each plan. ✅ Semantic cache for itinerary drafts (Step 50), shared across users. Neither yet run with real embeddings (no OpenAI credits) |
 | Guardrails | ✅ Input guardrail in the parser call (refuse not-travel, harmful, impossible; warn on cautions); budget check in code. The app and database listen only on this machine. ❌ No login, rate limits or spend caps yet |
 | GitHub | ✅ Pushed to `shanksri/Travelmate.ai` (public) over SSH |
 | Running it | Docker (`docker compose up -d api`; tests with `docker compose run --rm tests`). Windows Smart App Control blocks the local `.venv` |
@@ -1529,7 +1618,7 @@ browser id first, and move to an account if login comes later.
 |---|---|---|
 | 1 | **Short-term memory per agent.** A checkpointer for the revision agent; private memory for the itinerary agent's retries. | ✅ Done: Step 45 |
 | 2 | **Long-term memory with semantic search.** After a trip is saved or changed, an LLM step pulls out facts worth keeping ("vegetarian", "dislikes early flights"); each is embedded (`text-embedding-3-small`) and stored with pgvector in the existing Postgres. Before planning, the most similar ones above a cut-off go into the prompts. | ✅ Built: Step 49. Preferences are always recalled, places by similarity. The cut-off needs tuning on real scores |
-| 3 | **Semantic cache for itinerary drafts.** Reuse a draft when a new request means the same as an old one. Hard fields (destination, day count) must match exactly; similarity decides only the soft parts ("5 days Kerala" and "6 days Kerala" embed almost identically). Log every hit, miss and score. | Planned |
+| 3 | **Semantic cache for itinerary drafts.** Reuse a draft when a new request means the same as an old one. Hard fields (destination, day count) must match exactly; similarity decides only the soft parts ("5 days Kerala" and "6 days Kerala" embed almost identically). Log every hit, miss and score. | ✅ Built: Step 50. Looked up in the itinerary step, keyed on the route; the threshold needs tuning on real scores |
 
 ### Features
 
