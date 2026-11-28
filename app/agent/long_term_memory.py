@@ -43,7 +43,7 @@ import json
 import logging
 import threading
 from functools import lru_cache
-from typing import Literal, Protocol
+from typing import Literal
 
 import openai
 from pydantic import BaseModel
@@ -51,7 +51,8 @@ from pydantic import BaseModel
 from app.agent.llm import LLM, OpenAILLM
 from app.agent.prompts import MEMORY_SYSTEM
 from app.core.config import get_settings
-from app.memory_store import EMBEDDING_DIMENSIONS, Memory, MemoryStore, get_memory_store
+from app.embeddings import Embedder, OpenAIEmbedder
+from app.memory_store import Memory, MemoryStore, get_memory_store
 from app.models.itinerary import PlannedTrip
 
 logger = logging.getLogger(__name__)
@@ -64,24 +65,6 @@ MAX_PREFERENCES = 12
 MAX_PLACES = 5
 # How much of the traveller's words is kept beside each fact.
 MAX_SOURCE_CHARS = 1000
-
-
-class Embedder(Protocol):
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        """One vector per text, in the same order."""
-        ...
-
-
-class OpenAIEmbedder:
-    def __init__(self, client: openai.OpenAI, model: str) -> None:
-        self._client = client
-        self._model = model
-
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        response = self._client.embeddings.create(
-            model=self._model, input=texts, dimensions=EMBEDDING_DIMENSIONS
-        )
-        return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
 
 
 class MemoryNote(BaseModel):

@@ -11,6 +11,7 @@ from conftest import FakeEmbedder, FakeLLM, route_json, sample_planned_trip
 from fastapi.testclient import TestClient
 
 from app import jobs
+from app.agent.draft_cache import DraftCache
 from app.agent.long_term_memory import LongTermMemory
 from app.agent.prompts import (
     FINAL_RESPONSE_AGENT_SYSTEM,
@@ -20,6 +21,7 @@ from app.agent.prompts import (
     ROUTE_PLAN_SYSTEM,
 )
 from app.agent.state import PageChoices
+from app.draft_store import InMemoryDraftStore
 from app.main import app
 from app.memory_store import InMemoryMemoryStore
 from app.models.itinerary import TripRequest
@@ -90,7 +92,7 @@ def maps(monkeypatch):
 
 
 def run(llm, prompt="2 days in Kerala from Delhi", *, memory=None, traveller_id=None,
-        **choice_overrides):
+        draft_cache=None, **choice_overrides):
     job = jobs.Job(id="test")
     saved = []
 
@@ -99,7 +101,7 @@ def run(llm, prompt="2 days in Kerala from Delhi", *, memory=None, traveller_id=
 
     jobs.run_ask(job, prompt, choices(**choice_overrides), provider=MockTravelProvider(),
                  llm=llm, max_itinerary_retries=2, save_trip=save, memory=memory,
-                 traveller_id=traveller_id)
+                 traveller_id=traveller_id, draft_cache=draft_cache)
     return job, saved
 
 
@@ -524,6 +526,7 @@ def test_a_job_with_a_traveller_id_remembers_once_the_trip_is_saved(monkeypatch)
     monkeypatch.setattr(jobs, "run_ask", fake_run)
     monkeypatch.setattr("app.agent.planner._build_llm", lambda settings: FakeLLM())
     monkeypatch.setattr("app.agent.long_term_memory.get_long_term_memory", lambda: memory)
+    monkeypatch.setattr("app.agent.draft_cache.get_draft_cache", lambda: None)
     monkeypatch.setattr(
         "app.agent.long_term_memory.remember_in_background",
         lambda *args: remembered.append(args),
@@ -535,3 +538,34 @@ def test_a_job_with_a_traveller_id_remembers_once_the_trip_is_saved(monkeypatch)
     assert seen["memory"] is memory and seen["traveller_id"] == "browser-1"
     assert get_store().get("mem-job") is not None
     assert remembered == [("browser-1", "Kerala, we're vegetarian", trip, memory)]
+
+
+# --- the itinerary draft cache ---------------------------------------------------
+
+
+def test_the_same_trip_planned_again_reuses_the_days(maps):
+    cache = DraftCache(InMemoryDraftStore(), FakeEmbedder(), min_similarity=0.9,
+                       max_age_days=30)
+    _, first = run(trip_llm(), draft_cache=cache)
+    # Asked to write the days again, this would fail the plan.
+    llm = trip_llm(itinerary_answers=["not json"])
+
+    job, second = run(llm, draft_cache=cache)
+
+    assert "error" not in types(job)
+    assert not [call for call in llm.calls if ITINERARY_AGENT_SYSTEM in call["system"]]
+    [(original, _)], [(reused, _)] = first, second
+    assert reused.itinerary.days == original.itinerary.days
+    assert types(job).count("day") == len(reused.itinerary.days)
+    assert "itinerary_agent: reused the days of a similar trip" in " ".join(reused.agent_trace)
+    done = [e for e in job.events if e["type"] == "status" and e["stage"] == "itinerary"
+            and e["state"] == "done"]
+    assert done[-1]["message"] == "2 days (reused from a similar trip)"
+
+
+def test_without_a_cache_the_days_are_always_written(maps):
+    llm = trip_llm()
+
+    run(llm)
+
+    assert [call for call in llm.calls if ITINERARY_AGENT_SYSTEM in call["system"]]

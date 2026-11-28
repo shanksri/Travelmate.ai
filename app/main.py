@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from app.agent.memory import close_checkpointer, get_checkpointer
 from app.api.routes import ask, health, jobs, trips
 from app.core.logging import configure_logging
+from app.draft_store import get_draft_store
 from app.memory_store import get_memory_store
 from app.providers.aviationstack import fetch_flights
 from app.providers.mcp_runtime import shutdown_mcp_runtime
@@ -27,10 +28,12 @@ async def lifespan(app: FastAPI):
     # rather than on the first request — a bad TRAVELMATE_DATABASE_URL should
     # fail the container immediately, not the first trip a user plans.
     # The same goes for the revision agent's memory (its checkpoint tables)
-    # and the long-term memory (pgvector and its table).
+    # the long-term memory and the itinerary draft cache (pgvector and their
+    # tables).
     get_store()
     get_checkpointer()
     get_memory_store()
+    get_draft_store()
     yield
     # Close the long-lived MCP sessions (app/providers/mcp_runtime.py) and
     # the checkpointer's database connections.

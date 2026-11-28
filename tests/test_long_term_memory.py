@@ -14,7 +14,8 @@ from app.agent.long_term_memory import (
     remember_in_background,
 )
 from app.agent.prompts import MEMORY_SYSTEM, describe_request
-from app.memory_store import InMemoryMemoryStore, _vector, cosine_similarity
+from app.embeddings import cosine_similarity, vector_literal
+from app.memory_store import InMemoryMemoryStore
 
 ME = "browser-me-1"
 SOMEONE_ELSE = "browser-other-2"
@@ -249,4 +250,4 @@ def test_cosine_similarity():
 
 
 def test_vectors_go_to_postgres_in_pgvector_text_form():
-    assert _vector([0.5, -1, 2.25]) == "[0.5,-1.0,2.25]"
+    assert vector_literal([0.5, -1, 2.25]) == "[0.5,-1.0,2.25]"

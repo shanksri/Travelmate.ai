@@ -158,6 +158,19 @@ def _fresh_long_term_memory():
     get_long_term_memory.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_draft_cache():
+    """And so is the itinerary draft cache's store."""
+    from app.agent.draft_cache import get_draft_cache
+    from app.draft_store import get_draft_store
+
+    get_draft_store.cache_clear()
+    get_draft_cache.cache_clear()
+    yield
+    get_draft_store.cache_clear()
+    get_draft_cache.cache_clear()
+
+
 _STOPWORDS = {"a", "an", "and", "the", "in", "of", "on", "to", "for", "from", "or", "no", "at"}
 
 

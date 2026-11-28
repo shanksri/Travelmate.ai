@@ -73,6 +73,16 @@ class Settings(BaseSettings):
     # every recall logs each place's score, kept or not, to tune it from.
     memory_min_similarity: float = 0.35
 
+    # The itinerary draft cache (app/agent/draft_cache.py): reuse the days
+    # written for an earlier request that means the same. How many days a
+    # draft can be reused for (places close, openings change); 0 turns the
+    # cache off.
+    draft_cache_days: int = 30
+    # How similar (cosine) the interests must be for a draft to be reused;
+    # everything else must match exactly. Not yet tuned against real
+    # requests: every lookup logs its scores.
+    draft_cache_min_similarity: float = 0.9
+
     log_level: str = "INFO"
 
 

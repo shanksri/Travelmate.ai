@@ -108,6 +108,25 @@ browser (no login) and sends it as `X-Traveller-Id`.
 To see what's remembered:
 `docker compose exec db psql -U travelmate -c "SELECT id, kind, text, times_seen FROM traveller_memories"`.
 
+**Itinerary draft cache** (`app/agent/draft_cache.py`). The itinerary step
+is a plan's slowest call (15-25 s). Before it runs, the cache looks for days
+already written for a request that means the same, shared across users:
+
+- **Must match exactly:** the route (each town and its nights), the month,
+  the pace, the number of travellers, the budget band, when the flights land
+  and leave (part of the day), and what long-term memory recalled.
+- **Compared by meaning:** the interests, embedded and compared with pgvector
+  (`app/draft_store.py`), at least `TRAVELMATE_DRAFT_CACHE_MIN_SIMILARITY`.
+- **Refused anyway** if the draft names a hotel, airline or departure time
+  that its own trip booked and this one didn't.
+
+A reused draft is moved onto the new dates. Flights and hotels are searched
+fresh as always. A request with notes never uses the cache, since notes can
+be personal. Only the page's jobs use it, so the evals always test the model.
+
+To see the drafts:
+`docker compose exec db psql -U travelmate -c "SELECT id, key, soft_text, hits FROM itinerary_drafts"`.
+
 **Streaming.** The page starts a job (`POST /jobs`) and gets its id at once,
 then listens to `GET /jobs/{id}/events` (Server-Sent Events). The job runs
 the ask graph on a server thread (`app/jobs.py`) and records each step as it
@@ -363,6 +382,9 @@ loop for a tea house while leaving the newly added day-3 activity in place.
 | `app/agent/memory.py` | `get_checkpointer()` — where LangGraph keeps the revision agent's memory between requests (Postgres, or in process for tests) |
 | `app/agent/long_term_memory.py` | `LongTermMemory` — remembers facts about a traveller after each trip or change, and recalls them before the next plan |
 | `app/memory_store.py` | Where those facts live: pgvector in Postgres (hand-written SQL), or in process for tests |
+| `app/agent/draft_cache.py` | `DraftCache` — reuses the itinerary days written for an earlier request that means the same |
+| `app/draft_store.py` | Where those drafts live: pgvector in Postgres (hand-written SQL), or in process for tests |
+| `app/embeddings.py` | Text as vectors (`OpenAIEmbedder`), cosine similarity, pgvector's text form |
 | `app/agent/assistant.py` | `answer_prompt()` — behind `POST /ask`: plans a trip, or answers a places or route request from Google Maps |
 | `app/providers/google_maps.py` | MCP client to Google's Maps Grounding Lite: `search_places`, `compute_route` |
 | `app/providers/` | The travel data seam (`TravelProvider` Protocol) |
@@ -741,6 +763,8 @@ Every setting is an environment variable prefixed `TRAVELMATE_`, or a line in
 | `TRAVELMATE_DATABASE_URL` | `postgresql+psycopg://travelmate:travelmate@localhost:5433/travelmate` | Only read when `TRAVELMATE_STORE=postgres` |
 | `TRAVELMATE_EMBEDDING_MODEL` | `text-embedding-3-small` | Long-term memory's embeddings. Must give 1536 numbers (the database column's size); every text-embedding-3 model can. |
 | `TRAVELMATE_MEMORY_MIN_SIMILARITY` | `0.35` | How similar a remembered place must be to a request to be recalled. Not yet tuned: each recall logs every score. |
+| `TRAVELMATE_DRAFT_CACHE_DAYS` | `30` | How long an itinerary draft can be reused. `0` turns the draft cache off. |
+| `TRAVELMATE_DRAFT_CACHE_MIN_SIMILARITY` | `0.9` | How similar the interests must be for a draft to be reused; everything else must match exactly. Not yet tuned: each lookup logs its scores. |
 
 Also read directly by the SDKs/libraries that use them (not `TRAVELMATE_`-prefixed):
 `AVIATION_API_KEY`, `TAVILY_API_KEY` (the standalone fetch clients — see below),

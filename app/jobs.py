@@ -148,10 +148,13 @@ def run_ask(
     route_model: str | None = None,
     memory=None,
     traveller_id: str | None = None,
+    draft_cache=None,
 ) -> None:
     """Stream the ask graph into `job`. Never raises: a failure becomes an
     `error` event, and the job always ends with `done`."""
-    graph = build_ask_graph(provider, llm, max_itinerary_retries, route_model, memory)
+    graph = build_ask_graph(
+        provider, llm, max_itinerary_retries, route_model, memory, draft_cache
+    )
     trip_saved = False
     # subgraphs=True, or the events an agent's own subgraph emits (the
     # itinerary agent's days) never reach the stream. The stop flag rides
@@ -201,7 +204,11 @@ def start_ask_job(prompt: str, choices: PageChoices, traveller_id: str | None = 
 
     With a `traveller_id`, the plan recalls what long-term memory knows about
     the traveller, and once the trip is saved, what the prompt says about
-    them is remembered for next time (app/agent/long_term_memory.py)."""
+    them is remembered for next time (app/agent/long_term_memory.py).
+
+    The days may be reused from an earlier request that means the same
+    (app/agent/draft_cache.py)."""
+    from app.agent.draft_cache import get_draft_cache
     from app.agent.long_term_memory import get_long_term_memory, remember_in_background
     from app.agent.planner import _build_llm
     from app.core.config import get_settings
@@ -228,6 +235,7 @@ def start_ask_job(prompt: str, choices: PageChoices, traveller_id: str | None = 
             "route_model": settings.route_model,
             "memory": memory,
             "traveller_id": traveller_id,
+            "draft_cache": get_draft_cache(),
         },
         name=f"job-{job.id}",
         daemon=True,

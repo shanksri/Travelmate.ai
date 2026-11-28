@@ -16,6 +16,26 @@ from app.agent.events import status
 from app.agent.state import TravelState
 from app.models.itinerary import BudgetCheck, Itinerary, TripRequest
 
+# Rough daily-spend-per-person bands in rupees. Used to steer destination
+# search when the traveller didn't name one, and as part of the itinerary
+# draft cache's key (app/agent/draft_cache.py). Independent of any provider's
+# internal thresholds — providers are free to interpret these labels as they
+# like.
+_LOW_BUDGET_DAILY = 10_000
+_MEDIUM_BUDGET_DAILY = 15_000
+
+
+def budget_level(request: TripRequest) -> str:
+    """low, medium or high spending per person per day; high with no budget."""
+    if request.budget is None:
+        return "high"
+    daily_per_person = request.budget / (request.nights + 1) / request.travelers
+    if daily_per_person <= _LOW_BUDGET_DAILY:
+        return "low"
+    if daily_per_person <= _MEDIUM_BUDGET_DAILY:
+        return "medium"
+    return "high"
+
 
 def money(amount: float, currency: str = "INR") -> str:
     """₹51,02,700 in Indian digit grouping; other currencies plainly."""

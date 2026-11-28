@@ -20,6 +20,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import ValidationError
 
+from app.agent.budget import budget_level
+from app.agent.draft_cache import DraftCache
 from app.agent.errors import PlanningError
 from app.agent.events import emit, status, stop_if_cancelled
 from app.agent.itinerary_json import ItineraryValidationError, parse_itinerary
@@ -49,25 +51,6 @@ from app.providers.base import TravelProvider
 
 logger = logging.getLogger(__name__)
 
-# Rough daily-spend-per-person bands in rupees, used only to steer destination
-# search when the traveller didn't name one. Independent of any provider's
-# internal thresholds — providers are free to interpret these labels as they
-# like.
-_LOW_BUDGET_DAILY = 10_000
-_MEDIUM_BUDGET_DAILY = 15_000
-
-
-def _budget_level(request) -> str:
-    if request.budget is None:
-        return "high"
-    daily_per_person = request.budget / (request.nights + 1) / request.travelers
-    if daily_per_person <= _LOW_BUDGET_DAILY:
-        return "low"
-    if daily_per_person <= _MEDIUM_BUDGET_DAILY:
-        return "medium"
-    return "high"
-
-
 def build_resolve_destination_node(provider: TravelProvider):
     """Not one of the four agents in the diagram — a coordinator step that
     only does anything when the traveller left the destination open."""
@@ -80,7 +63,7 @@ def build_resolve_destination_node(provider: TravelProvider):
         candidates = provider.search_destinations(
             interests=request.interests,
             month=request.start_date.month,
-            budget_level=_budget_level(request),
+            budget_level=budget_level(request),
         )
         if not candidates:
             return {
@@ -456,7 +439,10 @@ def _base_by_date(request: TripRequest, stays: list[HotelStay]) -> dict[str, str
     return {day.isoformat(): bases.get(day.isoformat(), last) for day in request.dates}
 
 
-def build_itinerary_node(llm: LLM, max_retries: int):
+def build_itinerary_node(llm: LLM, max_retries: int, draft_cache: DraftCache | None = None):
+    """The days of the plan: written by the itinerary agent, or, with a
+    `draft_cache`, reused from an earlier request that means the same
+    (app/agent/draft_cache.py). A freshly written draft is saved for next time."""
     agent = build_itinerary_agent(llm)
 
     def node(state: TravelState) -> dict:
@@ -515,6 +501,7 @@ def build_itinerary_node(llm: LLM, max_retries: int):
         else:
             hotel_note = "No hotel options were found."
 
+        bases = _base_by_date(request, stays)
         route = "\n".join(
             f"- {stay.city}: {stay.nights} night(s), {stay.check_in.isoformat()} to "
             f"{stay.check_out.isoformat()}"
@@ -533,7 +520,7 @@ def build_itinerary_node(llm: LLM, max_retries: int):
             f"Destination: {destination}\n\n"
             f"Route, fixed (plan the days around it):\n{route}\n"
             f"Each day's `city`, by date. Use exactly these: "
-            f"{json.dumps(_base_by_date(request, stays))}\n\n"
+            f"{json.dumps(bases)}\n\n"
             f"{flight_note}\n"
             f"{hotel_note}\n\n"
             f"`days` must have exactly one entry for each of these {len(trip_dates)} dates, "
@@ -541,28 +528,47 @@ def build_itinerary_node(llm: LLM, max_retries: int):
             f"{json.dumps(trip_dates)}"
         )
 
-        attempts = max_retries + 1
-        result = agent.invoke(
-            {
-                "request": request,
-                "base_prompt": base_prompt,
-                "day_count": len(trip_dates),
-                "attempts": attempts,
-                "rejections": [],
-                "draft": None,
-            },
-            # Two steps per attempt; LangGraph's default limit is 25.
-            {"recursion_limit": 2 * attempts + 2},
+        lookup = (
+            draft_cache.lookup_for(request, stays, outbound_flight, return_flight)
+            if draft_cache is not None
+            else None
         )
-        draft, rejections = result.get("draft"), result["rejections"]
-        if draft is None:
-            return {
-                "itinerary": None,
-                "errors": [
-                    f"itinerary_agent: gave up after {attempts} attempt(s): {rejections[-1]}"
-                ],
-                "messages": [f"itinerary_agent: failed after {attempts} attempt(s)"],
-            }
+        hit = draft_cache.find(lookup, request) if lookup is not None else None
+        if hit is not None:
+            draft = hit.draft
+            # Shown day by day, as written days are.
+            for day in draft.days:
+                emit({"type": "day", "day": day.model_dump(mode="json")})
+            how = (
+                f"reused the days of a similar trip (cache entry {hit.entry_id}, "
+                f"similarity {hit.similarity:.2f})"
+            )
+        else:
+            attempts = max_retries + 1
+            result = agent.invoke(
+                {
+                    "request": request,
+                    "base_prompt": base_prompt,
+                    "day_count": len(trip_dates),
+                    "attempts": attempts,
+                    "rejections": [],
+                    "draft": None,
+                },
+                # Two steps per attempt; LangGraph's default limit is 25.
+                {"recursion_limit": 2 * attempts + 2},
+            )
+            draft, rejections = result.get("draft"), result["rejections"]
+            if draft is None:
+                return {
+                    "itinerary": None,
+                    "errors": [
+                        f"itinerary_agent: gave up after {attempts} attempt(s): {rejections[-1]}"
+                    ],
+                    "messages": [f"itinerary_agent: failed after {attempts} attempt(s)"],
+                }
+            if lookup is not None:
+                draft_cache.save(lookup, draft)
+            how = f"built a {len(draft.days)}-day plan (attempt {len(rejections) + 1})"
 
         activity_cost = sum(
             activity.estimated_cost or 0 for day in draft.days for activity in day.activities
@@ -583,14 +589,9 @@ def build_itinerary_node(llm: LLM, max_retries: int):
             total_estimated_cost=flight_cost + hotel_cost + activity_cost,
             notes=draft.notes,
         )
-        status("itinerary", f"{len(itinerary.days)} days", state="done")
-        return {
-            "itinerary": itinerary,
-            "messages": [
-                f"itinerary_agent: built a {len(itinerary.days)}-day plan "
-                f"(attempt {len(rejections) + 1})"
-            ],
-        }
+        reused = " (reused from a similar trip)" if hit is not None else ""
+        status("itinerary", f"{len(itinerary.days)} days{reused}", state="done")
+        return {"itinerary": itinerary, "messages": [f"itinerary_agent: {how}"]}
 
     return node
 

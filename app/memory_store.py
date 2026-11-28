@@ -22,7 +22,6 @@ soften that). Worth knowing before adding one for a search across everyone.
 """
 
 import itertools
-import math
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
@@ -33,9 +32,7 @@ from sqlalchemy import text as sql
 from sqlalchemy.engine import Engine
 
 from app.core.config import get_settings
-
-# What text-embedding-3-small returns, and the size of the database column.
-EMBEDDING_DIMENSIONS = 1536
+from app.embeddings import EMBEDDING_DIMENSIONS, cosine_similarity, vector_literal
 
 # "preference": how the traveller likes to travel, on any trip.
 # "place": something about one place: been, loved, disliked, wants to go.
@@ -93,12 +90,6 @@ class MemoryStore(Protocol):
     def list_all(self, traveller_id: str) -> list[Memory]:
         """Every fact about this traveller, oldest first."""
         ...
-
-
-def cosine_similarity(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b, strict=True))
-    norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
-    return dot / norms if norms else 0.0
 
 
 @dataclass
@@ -196,12 +187,6 @@ _SCHEMA = (
 )
 
 
-def _vector(embedding: list[float]) -> str:
-    """pgvector's text form, '[0.1,-0.2,…]', for `CAST(:x AS vector)`. Sent
-    as text so no extra Python package is needed to talk to the column."""
-    return "[" + ",".join(str(float(x)) for x in embedding) + "]"
-
-
 class PgVectorMemoryStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -222,7 +207,7 @@ class PgVectorMemoryStore:
                     "RETURNING id"
                 ),
                 {"traveller": traveller_id, "kind": kind, "text": text,
-                 "embedding": _vector(embedding), "source": source},
+                 "embedding": vector_literal(embedding), "source": source},
             ).scalar_one()
 
     def search(self, traveller_id, embedding, *, kind=None, limit=5) -> list[Memory]:
@@ -237,7 +222,7 @@ class PgVectorMemoryStore:
             + " ORDER BY embedding <=> CAST(:query AS vector) "
             "LIMIT :limit"
         )
-        params = {"traveller": traveller_id, "query": _vector(embedding), "limit": limit}
+        params = {"traveller": traveller_id, "query": vector_literal(embedding), "limit": limit}
         if kind:
             params["kind"] = kind
         with self._engine.connect() as conn:

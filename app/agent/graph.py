@@ -48,6 +48,7 @@ from app.agent.ask_nodes import (
     places_for_each_city,
 )
 from app.agent.budget import build_budget_check_node
+from app.agent.draft_cache import DraftCache
 from app.agent.llm import LLM
 from app.agent.long_term_memory import LongTermMemory
 from app.agent.nodes import (
@@ -69,6 +70,7 @@ def _add_trip_steps(
     llm: LLM,
     max_itinerary_retries: int,
     route_model: str | None,
+    draft_cache: DraftCache | None = None,
 ) -> None:
     """resolve_destination … package_trip, wired together. The caller wires
     what leads into `resolve_destination` and out of `package_trip`."""
@@ -76,7 +78,9 @@ def _add_trip_steps(
     graph.add_node("plan_route", build_route_plan_node(provider, llm, route_model))
     graph.add_node("flight_agent", build_flight_node(provider, llm))
     graph.add_node("hotel_agent", build_hotel_node(provider))
-    graph.add_node("itinerary_agent", build_itinerary_node(llm, max_itinerary_retries))
+    graph.add_node(
+        "itinerary_agent", build_itinerary_node(llm, max_itinerary_retries, draft_cache)
+    )
     graph.add_node("check_budget", build_budget_check_node())
     graph.add_node("final_response_agent", build_final_response_node(llm))
     graph.add_node("package_trip", build_package_trip_node())
@@ -110,7 +114,10 @@ def build_ask_graph(
     max_itinerary_retries: int = 2,
     route_model: str | None = None,
     memory: LongTermMemory | None = None,
+    draft_cache: DraftCache | None = None,
 ) -> CompiledStateGraph:
+    """`memory` and `draft_cache` are given by the page's jobs only
+    (app/jobs.py), so the evals and other callers always see the model write."""
     graph = StateGraph(AskState)
 
     graph.add_node("interpret", build_interpret_node(llm))
@@ -118,7 +125,7 @@ def build_ask_graph(
     graph.add_node("route", build_route_node())
     graph.add_node("prepare_trip", build_prepare_trip_node())
     graph.add_node("recall", build_recall_node(memory))
-    _add_trip_steps(graph, provider, llm, max_itinerary_retries, route_model)
+    _add_trip_steps(graph, provider, llm, max_itinerary_retries, route_model, draft_cache)
     graph.add_node("city_places", build_city_places_node())
 
     graph.add_edge(START, "interpret")
