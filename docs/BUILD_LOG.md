@@ -13,7 +13,7 @@ reasoning for any step.
 
 ## Phase 1 — Foundation
 
-### Step 1 · Scaffold the project (`16a389f`, 2026-09-07)
+### Step 1 · Scaffold the project (`593e423`, 2026-09-07)
 
 First working version: a FastAPI app where **Claude** researched with travel
 tools in a loop, then committed to a plan by calling a `submit_itinerary`
@@ -28,7 +28,7 @@ tool.
 - `provider="live"` raised rather than quietly serving invented prices as real
   ones.
 
-### Step 2 · Rebuild as a LangGraph multi-agent pipeline (`c9f0b4a`, 2026-09-07)
+### Step 2 · Rebuild as a LangGraph multi-agent pipeline (`07024db`, 2026-09-07)
 
 The single-loop agent was replaced with the shape from the roadmap diagram:
 
@@ -50,7 +50,7 @@ resolve_destination → [flight_agent ‖ hotel_agent] → itinerary_agent → f
 
 ## Phase 2 — Real infrastructure
 
-### Step 3 · Switch to OpenAI, add Postgres (`f56f928`, 2026-09-07)
+### Step 3 · Switch to OpenAI, add Postgres (`daf58e6`, 2026-09-07)
 
 Two changes at the user's request, in one commit:
 
@@ -76,7 +76,7 @@ forcing `TRAVELMATE_STORE=memory` / `TRAVELMATE_PROVIDER=mock` via
 `os.environ` in `tests/conftest.py` *before* any app module can cache a
 `Settings` instance.
 
-> **Security note** (`28b00a7`): real API keys were briefly pasted into
+> **Security note** (`5a342f1`): real API keys were briefly pasted into
 > `.env.example` (a tracked file) instead of `.env`. Moved to `.env`
 > (gitignored) and `.env.example` restored to placeholders. **No secrets were
 > ever committed.** `.env.example` stays placeholder-only.
@@ -85,7 +85,7 @@ forcing `TRAVELMATE_STORE=memory` / `TRAVELMATE_PROVIDER=mock` via
 
 ## Phase 3 — Real external data
 
-### Step 4 · Fetch clients for AviationStack and Tavily (`b5d6702`, 2026-09-07)
+### Step 4 · Fetch clients for AviationStack and Tavily (`45af5cf`, 2026-09-07)
 
 Real `httpx` clients — `fetch_flights` and `fetch_search` — reading
 `AVIATION_API_KEY` / `TAVILY_API_KEY`.
@@ -96,7 +96,7 @@ via `python -m app.providers.<name>` and returned live data.
 Deliberately **fetch-only**: neither implements `TravelProvider`, and
 `TRAVELMATE_PROVIDER` stayed `mock`. (Still true today.)
 
-### Step 5 · Normalize the fetched data (`70c2e94`, 2026-09-07)
+### Step 5 · Normalize the fetched data (`2a3f998`, 2026-09-07)
 
 `normalize_flights` / `normalize_search` turn each API's deeply-nested raw
 response into small Pydantic models holding only what a planner would use —
@@ -107,13 +107,13 @@ gate, codeshare, aircraft registration; favicon, raw_content, images).
 and needs no network, so it's unit-testable against a saved sample response
 without spending API quota — which matters on AviationStack's free tier.
 
-### Step 6 · Test both clients (`83a645a`, 2026-09-07)
+### Step 6 · Test both clients (`a836739`, 2026-09-07)
 
 Fetch tests mock `httpx` entirely (missing key, success, API-error payload,
 HTTP error). Normalize tests run against a saved sample shaped exactly like a
 real captured response.
 
-### Step 7 · Real OpenAI function-calling demo (`8445a4f`, 2026-09-08)
+### Step 7 · Real OpenAI function-calling demo (`303aee9`, 2026-09-08)
 
 Four functions in `app/main.py` (`call_flight_agent` etc.) demonstrating
 genuine LLM-driven tool use — `tools=[...]`, `tool_choice="auto"`, bound to
@@ -126,7 +126,7 @@ run under `python -m app.main` so importing the app never fires it.
 
 ## Phase 4 — Making the output actually useful
 
-### Step 8 · Fix the model default: `gpt-4` can't do JSON mode (`34e66cd`, 2026-09-08)
+### Step 8 · Fix the model default: `gpt-4` can't do JSON mode (`f90e148`, 2026-09-08)
 
 **Found by actually running a trip.** `itinerary_agent` needs
 `response_format={"type": "json_object"}`, but plain `gpt-4` rejects that
@@ -135,7 +135,7 @@ request. Default changed to `gpt-4o-mini`.
 
 Also fixed a stale `database_url` default still pointing at port 5432.
 
-### Step 9 · Real flights and hotels on the itinerary (`ea15b2c`, 2026-09-08)
+### Step 9 · Real flights and hotels on the itinerary (`3274d25`, 2026-09-08)
 
 **The biggest single restructure.** Previously `flight_results` /
 `hotel_results` only influenced the day plan, then were *discarded* — the
@@ -167,7 +167,7 @@ started calling `load_dotenv()`.
 
 ## Phase 5 — The frontend
 
-### Step 10 · Plain HTML/CSS/JS frontend (`c3f12a0`, 2026-09-08)
+### Step 10 · Plain HTML/CSS/JS frontend (`8d0833a`, 2026-09-08)
 
 A form POSTing to `/trips/plan`, rendering flights, the hotel list with the
 selection marked, the day-by-day plan, notes and summary.
@@ -184,7 +184,7 @@ working directory went stale mid-session and `uvicorn app.main:app` silently
 imported *an unrelated project's* same-named `app.main` on port 8000, with no
 error.
 
-### Step 11 · Raise `TRAVELMATE_MAX_TOKENS` (`324f55a`, 2026-09-15)
+### Step 11 · Raise `TRAVELMATE_MAX_TOKENS` (`18c9fa8`, 2026-09-15)
 
 Reported failure: `"gave up after 3 attempt(s): ... not valid JSON: Expecting
 value: line 531 column 22"`. JSON mode guarantees valid output **except** when
@@ -194,7 +194,7 @@ unless actually used).
 
 Probabilistic, not deterministic — which is why it hadn't shown up earlier.
 
-### Step 12 · Country-vs-city awareness, summary first (`17f1aa9`, 2026-09-15)
+### Step 12 · Country-vs-city awareness, summary first (`3d45844`, 2026-09-15)
 
 Two real complaints:
 
@@ -210,7 +210,7 @@ Two real complaints:
 **Honest caveat recorded at the time**: this makes plans read like a
 knowledgeable travel agent's suggestions, not live-verified facts.
 
-### Step 13 · Dark theme + free-text planning (`cfde3e2`, 2026-09-15)
+### Step 13 · Dark theme + free-text planning (`91960c9`, 2026-09-15)
 
 - Dark theme matching a reference screenshot the user shared.
 - The structured form became a **single free-text prompt box**, backed by a
@@ -226,7 +226,7 @@ with a `model_validator(mode="before")`), and Starlette's `StaticFiles`
 sending no `Cache-Control`, so browsers served stale JS with no revalidation
 at all.
 
-### Step 14 · Documentation pass (`7aa0198`, 2026-09-15)
+### Step 14 · Documentation pass (`08da058`, 2026-09-15)
 
 Fixed stale config defaults in the README (`gpt-4`/`4096` were still
 documented), added the missing sections, and started the "Known issues, and
@@ -236,7 +236,7 @@ what fixed them" section.
 
 ## Phase 6 — MCP (and one visibility fix)
 
-### Step 15 · MCP client for Tavily's remote server (`0a1b055`, 2026-09-17)
+### Step 15 · MCP client for Tavily's remote server (`b4ec1be`, 2026-09-17)
 
 `app/providers/tavily_mcp.py` reaches Tavily a second way — over MCP
 (`https://mcp.tavily.com/mcp/`, streamable HTTP, `?tavilyApiKey=` auth)
@@ -248,7 +248,7 @@ separate package name, **`httpx2`** — not an alias for `httpx` — so the test
 suite's network-blocking fixture didn't cover it and a forgetful test would
 have made real calls. Fixture extended.
 
-### Step 16 · Show the activity descriptions (`146ef8e`, 2026-09-18)
+### Step 16 · Show the activity descriptions (`5447d89`, 2026-09-18)
 
 **A field the LLM was already filling in was completely invisible.**
 `Activity.description` ("what and why") was generated on every request, but
@@ -259,7 +259,7 @@ Both renderers now show it, and `ITINERARY_AGENT_SYSTEM` was strengthened to
 require 2-3 concrete sentences per activity, gate food/drink activities on
 stated interests, and keep `notes` to logistics only.
 
-### Step 17 · Custom MCP server for AviationStack (`b5266ac`, 2026-09-18)
+### Step 17 · Custom MCP server for AviationStack (`7133def`, 2026-09-18)
 
 The other direction: **our own** MCP server exposing `search_flights`, built
 on the SDK's `MCPServer` (the `mcp` 2.x rename of `FastMCP`). Runs over stdio
@@ -276,7 +276,7 @@ or streamable HTTP.
    200-with-error-body — a bogus key came back as a genuine **HTTP 401**,
    which `fetch_flights` didn't handle and let crash.
 
-### Step 18 · Expand the AviationStack server (`d261552`, 2026-09-18)
+### Step 18 · Expand the AviationStack server (`21ab252`, 2026-09-18)
 
 Added `future_flight_schedule` (`/v1/flightsFuture`) and `airline_name` /
 `airline_iata` filters on `search_flights`.
@@ -288,7 +288,7 @@ endpoints returned `403 function_access_restricted`** on this project's free
 plan. Only `/v1/flights` and `/v1/flightsFuture` are callable, so only those
 two were built.
 
-### Step 19 · Weather client + MCP server (`2ed347a`, 2026-09-18)
+### Step 19 · Weather client + MCP server (`9c52348`, 2026-09-18)
 
 `app/providers/weather.py` + `app/mcp_server/weather.py`, on **Open-Meteo —
 free and keyless**, the only integration here with no API key at all.
@@ -302,7 +302,7 @@ into one record per day and maps codes to readable conditions.
 
 ## Phase 7 — Memory and revisions
 
-### Step 20 · Versioned history + trip revisions (`afb7681`, 2026-09-19)
+### Step 20 · Versioned history + trip revisions (`7aaa99c`, 2026-09-19)
 
 Trips became an **append-only history** rather than a latest-only snapshot.
 
@@ -347,7 +347,7 @@ in the plan path run in parallel and cost almost nothing. A day-level patch
 
 ## Phase 8 — Currency
 
-### Step 21 · Rupee-native pricing (`eb7d5a6`, 2026-09-19)
+### Step 21 · Rupee-native pricing (`3bedcf8`, 2026-09-19)
 
 **Everything is priced in Indian rupees, natively** — not converted at display
 time. The mock provider generates rupee figures, the prompts ask for rupee
@@ -372,13 +372,13 @@ the rendered page contains 20 rupee symbols and zero dollar signs.
 
 ## Phase 9 — Real flight fares
 
-### Step 22 · Remove the Notes card and per-activity prices (`876b2ee`, 2026-09-24)
+### Step 22 · Remove the Notes card and per-activity prices (`9a1734d`, 2026-09-24)
 
 Both removed from the frontend and the CLI, at the user's request. Neither had
 been asked for in the first place — they were additions of mine, and the
 feedback was direct: don't add things that weren't asked for.
 
-### Step 23 · Real fares, cheapest vs. fastest per leg (`876b2ee`, 2026-09-24)
+### Step 23 · Real fares, cheapest vs. fastest per leg (`9a1734d`, 2026-09-24)
 
 `TRAVELMATE_PROVIDER=live` now serves **real flight fares**, from
 **Travelpayouts** (Aviasales) rather than AviationStack — AviationStack has no
@@ -443,7 +443,7 @@ same one. The return leg found three, and there Cheapest (12 Oct) and Fastest
 (14 Oct, 3h 18m) genuinely differ. `DATE_WINDOW_DAYS` is the one line to change
 if the tables are too thin.
 
-### Step 24 · Drop the Flights card; fix shared city names (`dae969b`, 2026-09-24)
+### Step 24 · Drop the Flights card; fix shared city names (`73a44ef`, 2026-09-24)
 
 - **Flights summary card removed** from the frontend, as asked. The per-leg
   cheapest/fastest tables remain.
@@ -461,7 +461,7 @@ of 8 Oct. Where a fare exists, it's in line with Cleartrip (₹9,157 on 3 Oct vs
 ₹8k). The pricing is sound; the coverage isn't — a cached-fare API can't match
 a live search on a quieter route.
 
-### Step 25 · Google Flights via SerpApi's MCP server (`5773bb7`, 2026-09-24)
+### Step 25 · Google Flights via SerpApi's MCP server (`0261ac4`, 2026-09-24)
 
 **Travelpayouts' live-search API was out of reach**: it requires 50,000
 confirmed monthly active users, with "no exceptions" — confirmed from their
@@ -491,7 +491,7 @@ different flights. The flight agent's explanation matched the booked flight.
 removed from `.env`. The AviationStack MCP server (Step 17) is still in the
 code but now has no key; whether to keep or delete it is undecided.
 
-### Step 26 · Cache flight searches (`8077f80`, 2026-09-24)
+### Step 26 · Cache flight searches (`563b80c`, 2026-09-24)
 
 With 100 SerpApi searches a month and two per trip, re-planning the same trip
 was burning quota for identical results. The user asked about using a second
@@ -518,7 +518,7 @@ were mock data (the server is still on `TRAVELMATE_PROVIDER=mock`); the exact
 figures reproduced from the mock provider. Second time mock data has passed
 for real on the page.
 
-### Step 27 · Flights and Hotels checkboxes (`f02e877`, 2026-09-25)
+### Step 27 · Flights and Hotels checkboxes (`0f111fb`, 2026-09-25)
 
 Two checkboxes under the prompt box, **unchecked by default**: flights and
 hotels are only searched when ticked. They set `include_flights` /
@@ -538,7 +538,7 @@ intercepted in the browser, and all three combinations (none, flights only,
 both) went out exactly as ticked. Tests prove a skipped agent never touches
 its provider or the LLM.
 
-### Step 28 · "Change this plan" box (`8785852`, 2026-09-25)
+### Step 28 · "Change this plan" box (`dea47c8`, 2026-09-25)
 
 A second text box appears **above the generated plan** once there is one.
 Typing a change ("add more activities on day 3") posts it to the existing
@@ -558,7 +558,7 @@ the browser and the revise request was intercepted. It went to the right
 thread with the typed change, and the returned trip replaced the one on
 screen.
 
-### Step 29 · Revisions that can reshape the route, and say when they can't (`4914537`, 2026-09-26)
+### Step 29 · Revisions that can reshape the route, and say when they can't (`b5ff865`, 2026-09-26)
 
 **The bug:** "adjust rameshwaram in this itenary as well" saved a version 2
 with all ten days identical to version 1. The model had declined in a note
@@ -592,7 +592,7 @@ notes, so nothing seemed to happen.
 The instructions were right; `gpt-4o-mini` can't judge travel distances
 reliably. Resolved in Step 30.
 
-### Step 30 · `gpt-4o` for revisions only (`770e1ac`, 2026-09-26)
+### Step 30 · `gpt-4o` for revisions only (`b8deba5`, 2026-09-26)
 
 New setting `TRAVELMATE_REVISE_MODEL`, default `gpt-4o`, used by the reviser
 alone. Planning stays on `TRAVELMATE_MODEL` (`gpt-4o-mini`), so the extra
@@ -605,7 +605,7 @@ cost only applies when someone changes a plan.
   Kerala trip returned 422 with *"Adding 3 days in Ladakh is not feasible
   within the current itinerary…"*. The trip still had 2 versions afterwards.
 
-### Step 31 · No more planning somewhere nobody asked for (`b6f6afd`, 2026-09-26)
+### Step 31 · No more planning somewhere nobody asked for (`a1688db`, 2026-09-26)
 
 **The bug:** "give me varanasi to kerala and tamil nadu itenary" produced a
 five-day **Chiang Mai, Thailand** plan. The itinerary AI wasn't the cause:
@@ -638,7 +638,7 @@ like "suggest me a beach trip" still gets a vague destination.
 The checkboxes were confirmed working as intended: the Chiang Mai trip's
 trace shows both flight and hotel agents skipped, with no search.
 
-### Step 32 · Calendar date pickers (`a50d976`, 2026-09-26)
+### Step 32 · Calendar date pickers (`3713dc8`, 2026-09-26)
 
 Optional **Start** and **End** pickers sit next to the Flights/Hotels
 checkboxes. They use the browser's built-in date input, with
@@ -666,7 +666,7 @@ the dates, and neither sent nulls. A real request with a past start got a
 422 from the server. At phone width the pickers wrap onto their own rows
 with no sideways scroll.
 
-### Step 33 · Changes routed to the right agent (`067a6eb`, 2026-09-26)
+### Step 33 · Changes routed to the right agent (`ac8e76a`, 2026-09-26)
 
 Taken from a reference diagram's "request changes → loop back to relevant
 agents". Before this, "Change this plan" could only re-plan the days;
@@ -707,7 +707,7 @@ agents". Before this, "Change this plan" could only re-plan the days;
 changes are refused ("no flight options"). A trip planned without flights
 can't gain them through a change; plan it again with Flights ticked.
 
-### Step 34 · Places and routes from Google Maps (`293a3b5`, 2026-09-28)
+### Step 34 · Places and routes from Google Maps (`61c9c4c`, 2026-09-28)
 
 "Show me best places to eat in Bhubaneswar" and "how far is Rameshwaram from
 Madurai" now get answers instead of being planned as trips.
@@ -752,10 +752,10 @@ was still refused, while the change took effect):
 
 Each place's attribution title turned out to be its **name** ("The BOMBAI -
 Google Maps"). The footer now reads "From Google Maps:" followed by every
-place name linked (`0425071`), instead of repeating the full titles.
+place name linked (`eca7461`), instead of repeating the full titles.
 
 
-### Step 35 · Places in each city of a trip (`1fd47a3`, 2026-09-28)
+### Step 35 · Places in each city of a trip (`13eb9df`, 2026-09-28)
 
 **The bug:** "give me 6 day kerala itenary, also tell me best places to eat
 in each city" returned a plan with no places to eat. The parser rightly
@@ -785,7 +785,7 @@ The days came back based in Kochi and Munnar, and there were two cards,
 They belong to the answer, not the saved trip.
 
 
-### Step 36 · Restaurants checkbox (`b8fc858`, 2026-09-28)
+### Step 36 · Restaurants checkbox (`1306eeb`, 2026-09-28)
 
 A **Restaurants** box next to Flights and Hotels. Per-city places are looked
 up only when it's ticked, the same rule as the other two, rather than
@@ -807,7 +807,7 @@ verified live in Step 35.
 
 ## Phase 10 — Architecture
 
-### Step 37 · Shared MCP sessions, parallel calls (`2b93e5e`, 2026-09-28)
+### Step 37 · Shared MCP sessions, parallel calls (`42cd89f`, 2026-09-28)
 
 Item #3 of the future plans. Every MCP call used to open its own connection
 and redo the initialize handshake inside a fresh `asyncio.run`.
@@ -850,7 +850,7 @@ get an offline MCP runtime that refuses to connect, and
 Starlette's `TestClient` subclasses `httpx2.Client`, which also corrected a
 wrong comment claiming TestClient used `httpx`.
 
-### Step 38 · Structured outputs (`048a88a`, 2026-09-28)
+### Step 38 · Structured outputs (`546ef86`, 2026-09-28)
 
 Item #4. The four JSON calls (parser, itinerary agent, revision router, day
 planner) used JSON mode, which only guarantees *some* JSON object. Each now
@@ -878,7 +878,7 @@ matters, because the Restaurants checkbox decides (Step 36) and the sentence
 only picks the kind.
 
 
-### Step 39 · Day changes no longer refused over a missing hotel (`985d453`, 2026-09-30)
+### Step 39 · Day changes no longer refused over a missing hotel (`c366e19`, 2026-09-30)
 
 **The bugs:** "give me 10 day itenary for tamil nadu and kerala" gave Tamil
 Nadu 2 of 10 days (Kanyakumari only) and spent the last 2 back in Kochi.
@@ -938,7 +938,7 @@ the itinerary is the user's call, because of the cost.
 
 ## Phase 11 — Real data, honestly labelled
 
-### Step 40 · Docker as the way to run; the flights key (`470312c`, 2026-10-02)
+### Step 40 · Docker as the way to run; the flights key (`66bbf28`, 2026-10-02)
 
 **"Is flights working?" No, for two reasons:**
 
@@ -970,7 +970,7 @@ to Docker instead, which Smart App Control doesn't check:
 Verified: 299 tests in Docker, and the trip history still in Postgres (33
 trips). One live search found 8 real flights, Varanasi to Kochi.
 
-### Step 41 · Retry and fallback chain for flights (`d74ac50`, 2026-10-02)
+### Step 41 · Retry and fallback chain for flights (`9b1f3e9`, 2026-10-02)
 
 Sketched as a diagram first, then built. For each leg:
 
@@ -1002,7 +1002,7 @@ every search retried the bad key. With the real wording matched, the first
 bad-key search opens the breaker. Also verified: a real search came back
 "live" (5.7 s), then "cached" (0.0 s).
 
-### Step 42 · Live hotels from Google Hotels (`39bfd56`, 2026-10-02)
+### Step 42 · Live hotels from Google Hotels (`31b2250`, 2026-10-02)
 
 One Google Hotels search per trip, via SerpApi, on the hotel account: the
 destination, the stay's dates and the party size, in rupees.
@@ -1029,7 +1029,7 @@ cache. Through the page with Flights and Hotels ticked:
 hotels for the destination as a whole, not per city.
 
 
-### Step 43 · One orchestrator (`9cc5117`, 2026-10-02)
+### Step 43 · One orchestrator (`59afaf9`, 2026-10-02)
 
 Future plans #2. Only trip planning ran as a LangGraph graph; routing the
 prompt box, revisions and per-city places were hand-written Python beside it.
@@ -1051,7 +1051,7 @@ prompt box, revisions and per-city places were hand-written Python beside it.
 - Every request's trace now starts with the routing step
   ("interpreter: read as a trip request").
 
-### Step 44 · Streaming (`1e6a954`, 2026-10-02)
+### Step 44 · Streaming (`28cef0d`, 2026-10-02)
 
 Future plans #1. `POST /jobs` starts the ask graph on a server thread and
 returns a job id at once. `GET /jobs/{id}/events` streams Server-Sent Events,
@@ -1108,7 +1108,7 @@ page:
 
 ## Phase 12 — Agent memory
 
-### Step 45 · Short-term memory per agent (`48aaf5d`, 2026-10-12)
+### Step 45 · Short-term memory per agent (`e718bbe`, 2026-10-12)
 
 The first of three memory steps agreed today (see Future plans → Memory and
 caching). Each agent that iterates gets its own short-term memory, private
@@ -1168,7 +1168,7 @@ from Postgres listed all three changes.
 
 ## Phase 13 — Routes before searches
 
-### Step 46 · Route first, hotels per town, a step list on the page (`af369b5`, 2026-10-12)
+### Step 46 · Route first, hotels per town, a step list on the page (`d2255d7`, 2026-10-12)
 
 **Found live:** "10 day itinerary for Kerala and Tamil Nadu from Varanasi",
 with Flights and Hotels ticked, came back with no flights and with hostels.
@@ -1260,7 +1260,7 @@ Kochi" then switched only Kochi's hotel, in 3.2 s.
 
 ## Phase 14 — Guardrails and evals
 
-### Step 47 · Budget check, input guardrail, evals (`965133a`, 2026-10-12)
+### Step 47 · Budget check, input guardrail, evals (`c859a32`, 2026-10-12)
 
 From the flaws review the same day. Both guardrails had been deferred since
 Step 33.
@@ -1343,7 +1343,7 @@ trip about $0.005–0.007, an edit on gpt-4o about $0.03.
   hotels weren't included. The summary said it was over budget too.
 
 
-### Step 48 · A Stop button (`965133a`, 2026-10-16)
+### Step 48 · A Stop button (`c859a32`, 2026-10-16)
 
 Until now a plan couldn't be stopped. Closing the tab never stopped it, on
 purpose: that's what lets a reload reconnect.
@@ -1388,7 +1388,7 @@ pausing and resuming would need the graph checkpointed (see Step 45).
 
 ## Phase 15 — Long-term memory
 
-### Step 49 · Long-term memory with pgvector; the app listens only on this machine (`6f4516d`, 2026-11-28)
+### Step 49 · Long-term memory with pgvector; the app listens only on this machine (`f57e05b`, 2026-11-28)
 
 **Listening only on this machine.** Docker published the app (8000) and
 Postgres (5433) on every network interface, so anyone on the same Wi-Fi
@@ -1473,7 +1473,7 @@ every plan. What was checked:
 The cut-off of 0.35 is a guess until real scores are logged. Each recall
 logs every place's score, kept or not.
 
-### Step 50 · A semantic cache for itinerary drafts (`48dfbfe`, 2026-11-28)
+### Step 50 · A semantic cache for itinerary drafts (`823bb0d`, 2026-11-28)
 
 The third item of "Memory and caching". The itinerary step is a plan's
 slowest and costliest call (one long answer, 15-25 s). Now, before it
