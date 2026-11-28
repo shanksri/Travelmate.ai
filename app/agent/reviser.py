@@ -40,6 +40,7 @@ from app.agent.prompts import (
     FINAL_RESPONSE_AGENT_SYSTEM,
     REVISE_ITINERARY_SYSTEM,
     ROUTE_CHANGE_SYSTEM,
+    remembered_line,
 )
 from app.core.config import Settings, get_settings
 from app.models.itinerary import (
@@ -257,11 +258,14 @@ def _revise_days(
         [day.model_dump(mode="json") for day in itinerary.days], default=str
     )
     trip_dates = [d.isoformat() for d in request.dates]
+    # Long-term memory, as recalled when the trip was first planned.
+    remembered = f"{remembered_line(request.remembered)}\n" if request.remembered else ""
 
     base_prompt = (
         f"Destination: {itinerary.destination}\n"
         f"Travellers: {itinerary.travelers}\n"
         f"Pace: {request.pace}\n"
+        f"{remembered}"
         f"Current plan: {current_days}\n\n"
         f"{recalled}"
         f"The traveller asks: {instruction}\n\n"

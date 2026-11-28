@@ -254,6 +254,26 @@ def test_revise_saves_a_new_version_and_keeps_the_old_one(client, trip_request, 
     assert client.get("/trips/rev-v1").status_code == 200  # original still there
 
 
+def test_a_revision_with_a_traveller_id_is_remembered(client, trip_request, monkeypatch):
+    get_store().save(sample_planned_trip(trip_request, trip_id="mem-v1", thread_id="mem"))
+    revised = sample_planned_trip(trip_request, trip_id="mem-v2", thread_id="mem", version=2)
+    remembered = []
+    monkeypatch.setattr("app.api.routes.trips.revise_trip", lambda previous, change: revised)
+    monkeypatch.setattr(
+        "app.api.routes.trips.remember_in_background", lambda *args: remembered.append(args)
+    )
+
+    response = client.post(
+        "/trips/mem/revise",
+        json={"change_request": "no early flights, ever"},
+        headers={"X-Traveller-Id": "browser-1234"},
+    )
+
+    assert response.status_code == 200
+    [(traveller_id, words, trip)] = remembered
+    assert (traveller_id, words, trip.id) == ("browser-1234", "no early flights, ever", "mem-v2")
+
+
 def test_revise_builds_on_the_latest_version(client, trip_request, monkeypatch):
     for n in (1, 2):
         get_store().save(

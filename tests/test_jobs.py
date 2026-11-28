@@ -7,10 +7,11 @@ import threading
 from datetime import date
 
 import pytest
-from conftest import FakeLLM, route_json
+from conftest import FakeEmbedder, FakeLLM, route_json, sample_planned_trip
 from fastapi.testclient import TestClient
 
 from app import jobs
+from app.agent.long_term_memory import LongTermMemory
 from app.agent.prompts import (
     FINAL_RESPONSE_AGENT_SYSTEM,
     FLIGHT_AGENT_SYSTEM,
@@ -20,6 +21,8 @@ from app.agent.prompts import (
 )
 from app.agent.state import PageChoices
 from app.main import app
+from app.memory_store import InMemoryMemoryStore
+from app.models.itinerary import TripRequest
 from app.models.maps import PlacesAnswer
 from app.providers import google_maps
 from app.providers.mock import MockTravelProvider
@@ -86,7 +89,8 @@ def maps(monkeypatch):
     )
 
 
-def run(llm, prompt="2 days in Kerala from Delhi", **choice_overrides):
+def run(llm, prompt="2 days in Kerala from Delhi", *, memory=None, traveller_id=None,
+        **choice_overrides):
     job = jobs.Job(id="test")
     saved = []
 
@@ -94,7 +98,8 @@ def run(llm, prompt="2 days in Kerala from Delhi", **choice_overrides):
         saved.append((trip, len(job.events)))
 
     jobs.run_ask(job, prompt, choices(**choice_overrides), provider=MockTravelProvider(),
-                 llm=llm, max_itinerary_retries=2, save_trip=save)
+                 llm=llm, max_itinerary_retries=2, save_trip=save, memory=memory,
+                 traveller_id=traveller_id)
     return job, saved
 
 
@@ -293,8 +298,8 @@ def test_an_unknown_job_is_a_404(client):
 def test_starting_a_job_returns_its_id_at_once(client, monkeypatch):
     started = {}
 
-    def fake_start(prompt, choices):
-        started.update(prompt=prompt, choices=choices)
+    def fake_start(prompt, choices, traveller_id=None):
+        started.update(prompt=prompt, choices=choices, traveller_id=traveller_id)
         return jobs.Job(id="abc123")
 
     monkeypatch.setattr("app.api.routes.jobs.start_ask_job", fake_start)
@@ -308,6 +313,35 @@ def test_starting_a_job_returns_its_id_at_once(client, monkeypatch):
     assert started["prompt"] == "Goa"
     assert started["choices"]["include_flights"] is False
     assert started["choices"]["include_restaurants"] is True
+    assert started["traveller_id"] is None
+
+
+def test_starting_a_job_passes_on_the_browsers_traveller_id(client, monkeypatch):
+    started = {}
+
+    def fake_start(prompt, choices, traveller_id=None):
+        started["traveller_id"] = traveller_id
+        return jobs.Job(id="abc123")
+
+    monkeypatch.setattr("app.api.routes.jobs.start_ask_job", fake_start)
+
+    response = client.post(
+        "/jobs", json={"prompt": "Goa"},
+        headers={"X-Traveller-Id": "3f6c1a2e-1111-4bbb-8ccc-0123456789ab"},
+    )
+
+    assert response.status_code == 202
+    assert started["traveller_id"] == "3f6c1a2e-1111-4bbb-8ccc-0123456789ab"
+
+
+def test_a_malformed_traveller_id_is_refused(client, monkeypatch):
+    monkeypatch.setattr("app.api.routes.jobs.start_ask_job", lambda *a, **k: 1 / 0)
+
+    response = client.post(
+        "/jobs", json={"prompt": "Goa"}, headers={"X-Traveller-Id": "x'; DROP TABLE"}
+    )
+
+    assert response.status_code == 422
 
 
 def test_starting_a_job_validates_like_ask(client):
@@ -424,3 +458,80 @@ def test_delete_stops_a_running_job_and_reports_a_finished_one():
     assert running.stop.is_set()
     assert client.delete(f"/jobs/{finished.id}").json() == {"status": "finished"}
     assert client.delete("/jobs/nope").status_code == 404
+
+
+# --- long-term memory -----------------------------------------------------------
+
+
+def _memory_knowing(*preferences):
+    store, embedder = InMemoryMemoryStore(), FakeEmbedder()
+    for text in preferences:
+        [vector] = embedder.embed([text])
+        store.add("browser-1", "preference", text, vector, source="")
+    embedder.calls.clear()  # only what the job embeds counts
+    return LongTermMemory(store, embedder, FakeLLM(), min_similarity=0.35), embedder
+
+
+def test_a_traveller_id_brings_what_is_remembered_into_the_plan(maps):
+    memory, _ = _memory_knowing("Vegetarian; eats no meat or fish")
+    llm = trip_llm()
+
+    job, saved = run(llm, memory=memory, traveller_id="browser-1")
+
+    [(trip, _)] = saved
+    assert trip.request.remembered == ["Vegetarian; eats no meat or fish"]
+    for system in (ROUTE_PLAN_SYSTEM, ITINERARY_AGENT_SYSTEM):
+        prompts = [call["user"] for call in llm.calls if system in call["system"]]
+        assert prompts and all("Vegetarian; eats no meat or fish" in p for p in prompts)
+
+
+def test_without_a_traveller_id_nothing_is_recalled(maps):
+    memory, embedder = _memory_knowing("Vegetarian; eats no meat or fish")
+
+    job, saved = run(trip_llm(), memory=memory)
+
+    [(trip, _)] = saved
+    assert trip.request.remembered == []
+    assert embedder.calls == []
+
+
+def test_a_failing_recall_costs_the_memory_not_the_plan(maps):
+    class BrokenMemory:
+        def recall(self, traveller_id, words):
+            raise RuntimeError("database down")
+
+    job, saved = run(trip_llm(), memory=BrokenMemory(), traveller_id="browser-1")
+
+    assert len(saved) == 1
+    assert "error" not in types(job)
+
+
+def test_a_job_with_a_traveller_id_remembers_once_the_trip_is_saved(monkeypatch):
+    from app.store import get_store
+
+    trip = sample_planned_trip(
+        TripRequest(start_date=START, end_date=START, destination="Kerala"), trip_id="mem-job"
+    )
+    memory = object()
+    seen, remembered = {}, []
+    finished = threading.Event()
+
+    def fake_run(job, prompt, choices, **kwargs):
+        seen.update(kwargs)
+        kwargs["save_trip"](trip)
+        finished.set()
+
+    monkeypatch.setattr(jobs, "run_ask", fake_run)
+    monkeypatch.setattr("app.agent.planner._build_llm", lambda settings: FakeLLM())
+    monkeypatch.setattr("app.agent.long_term_memory.get_long_term_memory", lambda: memory)
+    monkeypatch.setattr(
+        "app.agent.long_term_memory.remember_in_background",
+        lambda *args: remembered.append(args),
+    )
+
+    jobs.start_ask_job("Kerala, we're vegetarian", choices(), traveller_id="browser-1")
+
+    assert finished.wait(5)
+    assert seen["memory"] is memory and seen["traveller_id"] == "browser-1"
+    assert get_store().get("mem-job") is not None
+    assert remembered == [("browser-1", "Kerala, we're vegetarian", trip, memory)]

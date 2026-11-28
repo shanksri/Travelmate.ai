@@ -87,6 +87,27 @@ to it, rather than one shared state:
 The ask graph isn't checkpointed: its state holds Google Maps results, which
 can't be stored.
 
+**Long-term memory** is about the traveller, across trips
+(`app/agent/long_term_memory.py`). The page keeps a random id in the
+browser (no login) and sends it as `X-Traveller-Id`.
+
+- **Remembering:** after a trip is saved or changed, on a thread of its
+  own, one LLM call reads the traveller's words beside what's already
+  remembered. It returns facts worth keeping ("Vegetarian; eats no meat or
+  fish") and the ones the words contradict. Each fact is embedded
+  (`text-embedding-3-small`) and stored with pgvector in the same Postgres
+  (`app/memory_store.py`, plain SQL). A fact 0.9 similar to one already
+  stored is counted instead of added twice.
+- **Recalling:** before a trip is planned, the ask graph's `recall` step
+  takes every `preference` (diet, pace, flights...), since those apply to
+  any trip, and the `place` facts similar enough to the request
+  (`TRAVELMATE_MEMORY_MIN_SIMILARITY`). They go on the request
+  (`TripRequest.remembered`), so the route, itinerary and revision prompts
+  all see them, and the saved trip shows what memory added.
+
+To see what's remembered:
+`docker compose exec db psql -U travelmate -c "SELECT id, kind, text, times_seen FROM traveller_memories"`.
+
 **Streaming.** The page starts a job (`POST /jobs`) and gets its id at once,
 then listens to `GET /jobs/{id}/events` (Server-Sent Events). The job runs
 the ask graph on a server thread (`app/jobs.py`) and records each step as it
@@ -340,6 +361,8 @@ loop for a tea house while leaving the newly added day-3 activity in place.
 | `app/agent/route_plan.py` | `plan_route()` — the towns slept in, nights in each, and airports, decided before any search |
 | `app/agent/reviser.py` | `revise_trip()` — routes one requested change to the flights, hotel and/or day plan of an existing trip, and applies only those; remembers earlier changes to the trip |
 | `app/agent/memory.py` | `get_checkpointer()` — where LangGraph keeps the revision agent's memory between requests (Postgres, or in process for tests) |
+| `app/agent/long_term_memory.py` | `LongTermMemory` — remembers facts about a traveller after each trip or change, and recalls them before the next plan |
+| `app/memory_store.py` | Where those facts live: pgvector in Postgres (hand-written SQL), or in process for tests |
 | `app/agent/assistant.py` | `answer_prompt()` — behind `POST /ask`: plans a trip, or answers a places or route request from Google Maps |
 | `app/providers/google_maps.py` | MCP client to Google's Maps Grounding Lite: `search_places`, `compute_route` |
 | `app/providers/` | The travel data seam (`TravelProvider` Protocol) |
@@ -716,6 +739,8 @@ Every setting is an environment variable prefixed `TRAVELMATE_`, or a line in
 | `TRAVELMATE_PROVIDER` | `mock` | `mock` or `live` |
 | `TRAVELMATE_STORE` | `memory` | `memory` or `postgres` |
 | `TRAVELMATE_DATABASE_URL` | `postgresql+psycopg://travelmate:travelmate@localhost:5433/travelmate` | Only read when `TRAVELMATE_STORE=postgres` |
+| `TRAVELMATE_EMBEDDING_MODEL` | `text-embedding-3-small` | Long-term memory's embeddings. Must give 1536 numbers (the database column's size); every text-embedding-3 model can. |
+| `TRAVELMATE_MEMORY_MIN_SIMILARITY` | `0.35` | How similar a remembered place must be to a request to be recalled. Not yet tuned: each recall logs every score. |
 
 Also read directly by the SDKs/libraries that use them (not `TRAVELMATE_`-prefixed):
 `AVIATION_API_KEY`, `TAVILY_API_KEY` (the standalone fetch clients — see below),

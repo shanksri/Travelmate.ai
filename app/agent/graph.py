@@ -20,9 +20,11 @@ The ask graph is the prompt box. It reads the sentence first and branches:
 
     START -> interpret -> places ------------------------------------> END
                        -> route -------------------------------------> END
-                       -> prepare_trip -> (the trip graph's steps)
+                       -> prepare_trip -> recall -> (the trip graph's steps)
                                        -> package_trip -> city_places x N -> END
 
+`recall` adds what long-term memory knows about the traveller to the
+request (app/agent/long_term_memory.py), when the page sent its id.
 `city_places` runs once per city of the trip, in parallel (a LangGraph
 `Send` fan-out), only when the page's Restaurants box asked for places.
 
@@ -40,12 +42,14 @@ from app.agent.ask_nodes import (
     build_interpret_node,
     build_places_node,
     build_prepare_trip_node,
+    build_recall_node,
     build_route_node,
     next_after_interpret,
     places_for_each_city,
 )
 from app.agent.budget import build_budget_check_node
 from app.agent.llm import LLM
+from app.agent.long_term_memory import LongTermMemory
 from app.agent.nodes import (
     build_final_response_node,
     build_flight_node,
@@ -105,6 +109,7 @@ def build_ask_graph(
     llm: LLM,
     max_itinerary_retries: int = 2,
     route_model: str | None = None,
+    memory: LongTermMemory | None = None,
 ) -> CompiledStateGraph:
     graph = StateGraph(AskState)
 
@@ -112,6 +117,7 @@ def build_ask_graph(
     graph.add_node("places", build_places_node())
     graph.add_node("route", build_route_node())
     graph.add_node("prepare_trip", build_prepare_trip_node())
+    graph.add_node("recall", build_recall_node(memory))
     _add_trip_steps(graph, provider, llm, max_itinerary_retries, route_model)
     graph.add_node("city_places", build_city_places_node())
 
@@ -121,7 +127,8 @@ def build_ask_graph(
     )
     graph.add_edge("places", END)
     graph.add_edge("route", END)
-    graph.add_edge("prepare_trip", "resolve_destination")
+    graph.add_edge("prepare_trip", "recall")
+    graph.add_edge("recall", "resolve_destination")
     graph.add_conditional_edges("package_trip", places_for_each_city, ["city_places", END])
     graph.add_edge("city_places", END)
 

@@ -146,6 +146,46 @@ def _fresh_agent_memory():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_long_term_memory():
+    """The long-term memory's store is a process-wide singleton as well."""
+    from app.agent.long_term_memory import get_long_term_memory
+    from app.memory_store import get_memory_store
+
+    get_memory_store.cache_clear()
+    get_long_term_memory.cache_clear()
+    yield
+    get_memory_store.cache_clear()
+    get_long_term_memory.cache_clear()
+
+
+_STOPWORDS = {"a", "an", "and", "the", "in", "of", "on", "to", "for", "from", "or", "no", "at"}
+
+
+class FakeEmbedder:
+    """Stands in for `OpenAIEmbedder`: each text becomes a bag of its words,
+    hashed into 256 numbers. Texts sharing words point the same way; texts
+    sharing none are at similarity 0. Crude, but it lets a test say "these
+    two are similar" by giving them words in common."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        import re
+        import zlib
+
+        self.calls.append(list(texts))
+        vectors = []
+        for text in texts:
+            vector = [0.0] * 256
+            for word in re.findall(r"[a-z]+", text.lower()):
+                if word not in _STOPWORDS:
+                    vector[zlib.crc32(word.encode()) % 256] += 1.0
+            vectors.append(vector)
+        return vectors
+
+
+@pytest.fixture(autouse=True)
 def _instant_retries_and_closed_breakers(monkeypatch):
     """Live sources retry with real waits (1 s, then 3 s) and keep a
     process-wide circuit breaker. Tests don't wait, and each starts with the

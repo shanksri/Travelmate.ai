@@ -72,6 +72,11 @@ class TripRequest(BaseModel):
     # (a permit, the season, an advisory), one sentence each. The trip is
     # still planned; these are shown with it and given to the itinerary agent.
     cautions: list[str] = Field(default_factory=list)
+    # What long-term memory recalled about the traveller before planning
+    # ("Vegetarian; eats no meat or fish"), one fact each. Every prompt that
+    # describes the request includes them; kept with the trip, so it shows
+    # what memory contributed (app/agent/long_term_memory.py).
+    remembered: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod

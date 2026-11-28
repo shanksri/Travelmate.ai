@@ -73,6 +73,9 @@ class PageChoices(TypedDict):
 class AskState(TravelState, total=False):
     prompt: str
     choices: PageChoices
+    # The page's anonymous id for this browser, whose long-term memory the
+    # `recall` step reads (app/agent/long_term_memory.py). None: no memory.
+    traveller_id: str | None
 
     intent: Literal["trip", "places", "route"]
     parsed: object  # app.agent.prompt_parser.ParsedPrompt
@@ -88,10 +91,13 @@ class AskState(TravelState, total=False):
     places_by_city: Annotated[list[CityPlaces], operator.add]
 
 
-def initial_ask_state(prompt: str, choices: PageChoices) -> AskState:
+def initial_ask_state(
+    prompt: str, choices: PageChoices, traveller_id: str | None = None
+) -> AskState:
     return AskState(
         prompt=prompt,
         choices=choices,
+        traveller_id=traveller_id,
         resolved_destination="",
         route_plan=None,
         flight_results={},

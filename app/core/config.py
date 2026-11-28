@@ -62,6 +62,17 @@ class Settings(BaseSettings):
     # than showing nothing. See app/providers/resilience.py.
     stale_cache_hours: float = 48.0
 
+    # Long-term memory (app/agent/long_term_memory.py). The model that turns
+    # each remembered fact, and each request, into a vector. Its vectors must
+    # be 1536 numbers long, the size of the database column
+    # (app/memory_store.py) — any text-embedding-3 model can be asked for that.
+    embedding_model: str = "text-embedding-3-small"
+
+    # How similar (cosine, -1 to 1) a remembered place must be to a new
+    # request to be recalled for it. Not yet tuned against real requests:
+    # every recall logs each place's score, kept or not, to tune it from.
+    memory_min_similarity: float = 0.35
+
     log_level: str = "INFO"
 
 

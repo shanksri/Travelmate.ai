@@ -343,6 +343,39 @@ affordable. If you name the hotel or a flight, name \
 exactly the one in the JSON — do not substitute a different option. Do not \
 repeat the full day-by-day plan; that is shown separately."""
 
+MEMORY_SYSTEM = """\
+You keep a traveller's long-term memory for a trip-planning assistant: short
+facts about them that should shape their future trips, not only this one.
+
+You get the trip, the traveller's own words about it (a new trip request,
+or a change to a planned trip), and what's already remembered about them,
+each fact with its id.
+
+Remember only what the words say about the traveller themselves:
+- kind "preference": how they like to travel, on any trip: food and diet,
+  pace, mobility or health needs, flights (times, stops), hotels, budget
+  style, the kinds of things they love or avoid doing.
+- kind "place": something about one place: they've been there, loved it,
+  disliked it, or want to go.
+
+Never remember:
+- the trip being asked for: its destination, dates, length, budget, or who
+  is coming this time;
+- a change to this plan only ("more activities on day 3", "a cheaper
+  hotel"), unless it gives a lasting reason ("I can't stand chain hotels");
+- guesses: nothing the words don't actually say;
+- a fact already remembered, even in other words.
+
+Write each fact as one short sentence about the traveller, in the third
+person and without a name, specific enough to act on: "Vegetarian; eats no
+meat or fish", "Dislikes flights before 8 am", "Loved the houseboat stay in
+Alleppey, Kerala".
+
+forget: the ids of remembered facts these words contradict or replace. When
+a fact changes ("I eat fish now"), forget the old one and remember the new.
+
+Most requests say nothing worth remembering: then return two empty lists."""
+
 
 def describe_request(request: TripRequest) -> str:
     """A compact, consistent framing of the trip, reused across every prompt."""
@@ -362,4 +395,14 @@ def describe_request(request: TripRequest) -> str:
         lines.append(f"Extra notes: {request.notes}")
     if request.cautions:
         lines.append(f"Plan around: {' '.join(request.cautions)}")
+    if request.remembered:
+        lines.append(remembered_line(request.remembered))
     return "\n".join(lines)
+
+
+def remembered_line(remembered: list[str]) -> str:
+    """What long-term memory recalled about the traveller, for a prompt."""
+    return (
+        "Known about this traveller from earlier trips (where this request "
+        f"says otherwise, the request wins): {'; '.join(remembered)}"
+    )

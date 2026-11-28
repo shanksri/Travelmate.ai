@@ -20,6 +20,26 @@ const reviseButton = document.getElementById("revise-button");
 // next version of this thread, so earlier versions are never overwritten.
 let currentThreadId = null;
 
+// Who this browser is, for the long-term memory (app/agent/long_term_memory.py):
+// a random id made once and kept in localStorage — no login. Sent with every
+// plan and change, so what the traveller says about themselves ("we're
+// vegetarian") shapes their next trips. Without storage (some private
+// windows), requests simply go without it.
+function jsonHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  try {
+    let id = localStorage.getItem("travellerId");
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem("travellerId", id);
+    }
+    headers["X-Traveller-Id"] = id;
+  } catch {
+    // No storage: no memory.
+  }
+  return headers;
+}
+
 checkOnlineStatus();
 
 // Same limit as the backend's MAX_TRIP_NIGHTS.
@@ -100,7 +120,7 @@ form.addEventListener("submit", async (event) => {
     // the sentence decides whether it's a trip, places or a route.
     const response = await fetch("/jobs", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonHeaders(),
       body: JSON.stringify({
         prompt,
         include_flights: includeFlights.checked,
@@ -476,7 +496,7 @@ reviseForm.addEventListener("submit", async (event) => {
   try {
     const response = await fetch(`/trips/${encodeURIComponent(currentThreadId)}/revise`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonHeaders(),
       body: JSON.stringify({ change_request: changeRequest }),
     });
     const data = await response.json();

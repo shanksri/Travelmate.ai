@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.agent.assistant import page_choices
-from app.api.schemas import PlanFromPromptRequest
+from app.api.schemas import PlanFromPromptRequest, TravellerId
 from app.jobs import registry, start_ask_job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -42,7 +42,7 @@ class JobStopping(BaseModel):
 
 
 @router.post("", response_model=JobStarted, status_code=status.HTTP_202_ACCEPTED)
-def start_job(payload: PlanFromPromptRequest) -> JobStarted:
+def start_job(payload: PlanFromPromptRequest, traveller_id: TravellerId = None) -> JobStarted:
     choices = page_choices(
         include_flights=payload.include_flights,
         include_hotels=payload.include_hotels,
@@ -50,7 +50,8 @@ def start_job(payload: PlanFromPromptRequest) -> JobStarted:
         start_date=payload.start_date,
         end_date=payload.end_date,
     )
-    return JobStarted(job_id=start_ask_job(payload.prompt, choices).id)
+    job = start_ask_job(payload.prompt, choices, traveller_id=traveller_id)
+    return JobStarted(job_id=job.id)
 
 
 @router.delete("/{job_id}", response_model=JobStopping)

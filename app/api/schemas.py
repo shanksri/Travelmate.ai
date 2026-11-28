@@ -5,10 +5,20 @@ so this module only adds what the wire needs on top of them.
 """
 
 from datetime import date
+from typing import Annotated
 
+from fastapi import Header
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.itinerary import MAX_TRIP_NIGHTS, PlannedTrip, TripRequest
+
+# The page's anonymous id for this browser, kept in its localStorage: whose
+# long-term memory a plan or a change reads and adds to
+# (app/agent/long_term_memory.py). Optional; without it there's no memory.
+TravellerId = Annotated[
+    str | None,
+    Header(alias="X-Traveller-Id", pattern=r"^[A-Za-z0-9-]{8,64}$"),
+]
 
 
 class PlanTripRequest(TripRequest):

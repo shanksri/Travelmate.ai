@@ -15,7 +15,9 @@
 
 services:
   db:
-    image: postgres:16-alpine
+    # postgres:16-alpine plus pgvector, for the long-term memory (db/Dockerfile).
+    build: ./db
+    image: travelmate-db:16-pgvector
     environment:
       POSTGRES_USER: travelmate
       POSTGRES_PASSWORD: travelmate
@@ -24,8 +26,9 @@ services:
       # Host port 5433, not 5432: this machine already runs another project's
       # Postgres on 5432. Only the host side needs to differ — the api
       # service below talks to "db:5432" on Docker's internal network either
-      # way.
-      - "5433:5432"
+      # way. Bound to 127.0.0.1 so only this machine can reach it, not
+      # anyone else on the same network.
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -39,7 +42,9 @@ services:
       context: .
       target: runtime
     ports:
-      - "8000:8000"
+      # 127.0.0.1 only: published on every interface, anyone on the same
+      # Wi-Fi could use the app and spend its OpenAI and SerpApi keys.
+      - "127.0.0.1:8000:8000"
     # Keys (OpenAI, SerpApi, Google Maps) and settings come from .env, the
     # same file a local run uses. It stays out of the image (.dockerignore).
     env_file: .env

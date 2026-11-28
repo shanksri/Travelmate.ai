@@ -146,16 +146,18 @@ def run_ask(
     max_itinerary_retries: int,
     save_trip: Callable,
     route_model: str | None = None,
+    memory=None,
+    traveller_id: str | None = None,
 ) -> None:
     """Stream the ask graph into `job`. Never raises: a failure becomes an
     `error` event, and the job always ends with `done`."""
-    graph = build_ask_graph(provider, llm, max_itinerary_retries, route_model)
+    graph = build_ask_graph(provider, llm, max_itinerary_retries, route_model, memory)
     trip_saved = False
     # subgraphs=True, or the events an agent's own subgraph emits (the
     # itinerary agent's days) never reach the stream. The stop flag rides
     # in the config, where every step can see it.
     steps = graph.stream(
-        initial_ask_state(prompt, choices),
+        initial_ask_state(prompt, choices, traveller_id),
         {"configurable": {"cancel": job.stop}},
         stream_mode=["updates", "custom"],
         subgraphs=True,
@@ -194,14 +196,26 @@ def run_ask(
         job.add({"type": "done"})
 
 
-def start_ask_job(prompt: str, choices: PageChoices) -> Job:
-    """Start the ask graph for `prompt` on a background thread."""
+def start_ask_job(prompt: str, choices: PageChoices, traveller_id: str | None = None) -> Job:
+    """Start the ask graph for `prompt` on a background thread.
+
+    With a `traveller_id`, the plan recalls what long-term memory knows about
+    the traveller, and once the trip is saved, what the prompt says about
+    them is remembered for next time (app/agent/long_term_memory.py)."""
+    from app.agent.long_term_memory import get_long_term_memory, remember_in_background
     from app.agent.planner import _build_llm
     from app.core.config import get_settings
     from app.providers import get_provider
     from app.store import get_store
 
     settings = get_settings()
+    store = get_store()
+    memory = get_long_term_memory() if traveller_id else None
+
+    def save_trip(trip) -> None:
+        store.save(trip)
+        remember_in_background(traveller_id, prompt, trip, memory)
+
     job = registry.create()
     thread = threading.Thread(
         target=run_ask,
@@ -210,8 +224,10 @@ def start_ask_job(prompt: str, choices: PageChoices) -> Job:
             "provider": get_provider(),
             "llm": _build_llm(settings),
             "max_itinerary_retries": settings.max_itinerary_retries,
-            "save_trip": get_store().save,
+            "save_trip": save_trip,
             "route_model": settings.route_model,
+            "memory": memory,
+            "traveller_id": traveller_id,
         },
         name=f"job-{job.id}",
         daemon=True,

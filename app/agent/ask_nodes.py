@@ -1,19 +1,25 @@
 """The steps of the ask graph (app/agent/graph.py) that the trip graph doesn't
 have: read the sentence, answer a places or route request from Google Maps,
-apply the page's choices to a trip, and look up places in each of the
-trip's cities once it's planned — one parallel step per city.
+apply the page's choices to a trip, recall what's known about the traveller,
+and look up places in each of the trip's cities once it's planned — one
+parallel step per city.
 """
+
+import logging
 
 from langgraph.graph import END
 from langgraph.types import Send
 
 from app.agent.events import emit, status
 from app.agent.llm import LLM
+from app.agent.long_term_memory import LongTermMemory
 from app.agent.prompt_parser import apply_page_choices, interpret_prompt
 from app.agent.state import AskState
 from app.models.itinerary import PlannedTrip, TripRequest
 from app.models.maps import CityPlaces
 from app.providers import google_maps
+
+logger = logging.getLogger(__name__)
 
 # A long multi-city trip shouldn't turn into a dozen Maps searches.
 MAX_CITIES = 6
@@ -114,6 +120,34 @@ def build_prepare_trip_node():
         # Restated with the page's dates, which replace the sentence's.
         status("interpret", _trip_line(request), state="done")
         return {"request": request, "resolved_destination": request.destination or ""}
+
+    return node
+
+
+def build_recall_node(memory: LongTermMemory | None):
+    """What long-term memory knows about this traveller that bears on the
+    trip (app/agent/long_term_memory.py), put on the request for the steps
+    that follow. Does nothing without a traveller id, and a failure costs
+    only the memory, never the plan."""
+
+    def node(state: AskState) -> dict:
+        traveller_id = state.get("traveller_id")
+        if memory is None or not traveller_id:
+            return {}
+        try:
+            found = memory.recall(traveller_id, state["prompt"])
+        except Exception:
+            logger.warning("memory: recall failed; planning without it", exc_info=True)
+            return {}
+        if not found:
+            return {}
+        request = state["request"].model_copy(
+            update={"remembered": [fact.text for fact in found]}
+        )
+        return {
+            "request": request,
+            "messages": [f"memory: recalled {len(found)} fact(s) about the traveller"],
+        }
 
     return node
 

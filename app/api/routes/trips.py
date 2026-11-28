@@ -3,6 +3,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException, status
 
+from app.agent.long_term_memory import remember_in_background
 from app.agent.planner import plan_trip, plan_trip_from_prompt
 from app.agent.prompt_parser import PromptParseError
 from app.agent.reviser import revise_trip
@@ -12,6 +13,7 @@ from app.api.schemas import (
     PlanTripRequest,
     PlanTripResponse,
     ReviseTripRequest,
+    TravellerId,
     TripHistoryResponse,
     TripListResponse,
 )
@@ -63,18 +65,26 @@ def create_plan_from_prompt(payload: PlanFromPromptRequest) -> PlanTripResponse:
 
 
 @router.post("/{thread_id}/revise", response_model=PlanTripResponse)
-def revise_plan(thread_id: str, payload: ReviseTripRequest) -> PlanTripResponse:
+def revise_plan(
+    thread_id: str, payload: ReviseTripRequest, traveller_id: TravellerId = None
+) -> PlanTripResponse:
     """Apply one change to an already-planned trip.
 
     Builds on the newest version of `thread_id` and saves the result as the
     next version — the earlier ones stay exactly as they were, so the whole
     history is still there afterwards.
+
+    With a traveller id, what the change says about the traveller ("no
+    early flights, ever") is then remembered for their next trips, in the
+    background (app/agent/long_term_memory.py).
     """
     previous = get_store().get_latest(thread_id)
     if previous is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No trip {thread_id}")
 
-    return _run(lambda: revise_trip(previous, payload.change_request))
+    response = _run(lambda: revise_trip(previous, payload.change_request))
+    remember_in_background(traveller_id, payload.change_request, response.trip)
+    return response
 
 
 @router.get("/{thread_id}/history", response_model=TripHistoryResponse)
