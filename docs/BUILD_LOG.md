@@ -1386,6 +1386,93 @@ Not built: with more than one server process, the flag would need to be
 shared (a Redis key, or pub/sub to reach the worker running the job), and
 pausing and resuming would need the graph checkpointed (see Step 45).
 
+## Phase 15 — Long-term memory
+
+### Step 49 · Long-term memory with pgvector; the app listens only on this machine (`6f4516d`, 2026-11-28)
+
+**Listening only on this machine.** Docker published the app (8000) and
+Postgres (5433) on every network interface, so anyone on the same Wi-Fi
+could use the app and spend its keys, or log in to the database with the
+password `travelmate`. Both now bind to `127.0.0.1`
+(`docker compose ps` shows `127.0.0.1:8000->8000/tcp`).
+
+**Long-term memory** (the second item of "Memory and caching"). Facts about
+the traveller, kept from one trip to the next: "vegetarian", "dislikes
+early flights", "loved the houseboat in Alleppey".
+
+- **Whose memory:** the page makes a random id once, keeps it in
+  `localStorage` and sends it as the `X-Traveller-Id` header with every
+  plan and change. There's no login and nothing new on the page. Callers
+  without the header (the CLI, `POST /trips/plan`) get no memory.
+- **Storage:** a `traveller_memories` table in the existing Postgres, with
+  an `embedding vector(1536)` column. All of it is hand-written SQL
+  (`app/memory_store.py`):
+  - `a <=> b` is pgvector's cosine distance;
+  - `1 - (a <=> b)` is the similarity;
+  - `ORDER BY embedding <=> :query LIMIT k` is the search.
+
+  Vectors are sent as pgvector's text form (`'[0.1,…]'`, then `CAST(… AS
+  vector)`), so no extra Python package is needed.
+- **No vector index, on purpose.** Each search is for one traveller's few
+  dozen rows, found by a btree index on `traveller_id`; comparing each one
+  exactly is fast and never misses. An HNSW index filters *after* it
+  searches, so `WHERE traveller_id = …` could return fewer rows than asked
+  for.
+- **Remembering** happens after a trip is saved (in the job) or a change is
+  accepted (in the revise endpoint), on a thread of its own, so it never
+  slows or breaks a plan.
+  1. One gpt-4o-mini call (`MEMORY_SYSTEM`) reads the traveller's words beside
+     the facts they bear on. It returns new facts and the ids of facts the
+     words contradict: "I eat fish now" forgets "vegetarian".
+  2. Only ids the model was shown can be deleted.
+  3. A new fact 0.9 or more similar to a stored one is counted
+     (`times_seen`, `last_seen_at`) instead of stored twice.
+
+  The prompt is strict about what counts. The trip itself (destination,
+  dates, who's coming), one-off edits ("more on day 3") and guesses are all
+  left out.
+- **Recalling** is a new ask-graph step, `recall`, between `prepare_trip`
+  and the trip steps. What it finds goes on `TripRequest.remembered`.
+  `describe_request` adds it to the route and itinerary prompts, and the
+  revision prompt reads it too, with "where this request says otherwise,
+  the request wins". It's saved with the trip, so each plan shows what
+  memory contributed. A recall that fails is logged, and the plan goes on
+  without it.
+
+**A change from the agreed plan.** The plan was "the most similar facts
+above a cut-off". That would miss the facts that matter most: "5 days in
+Kerala" isn't close in meaning to "vegetarian", but a Kerala trip needs it.
+So facts have two kinds:
+
+- **`preference`** (how they travel: diet, pace, flights, hotels) applies to
+  any trip. All of them are recalled, most recently seen first, up to 12.
+- **`place`** (been, loved, disliked, wants to go) is recalled by
+  similarity to the request, at or above `TRAVELMATE_MEMORY_MIN_SIMILARITY`.
+  A Kerala request brings back the Alleppey houseboat, not the Kyoto
+  temples.
+
+**The database image.** pgvector wasn't in `postgres:16-alpine`. pgvector's
+own images are Debian, whose glibc sorts `en_US.utf8` text differently from
+alpine's musl, so moving the existing database (47 trips) onto one would
+have left its text indexes in the wrong order. `db/Dockerfile` builds
+pgvector 0.8.7 from source on the same alpine image instead. All 47 trips
+were still there afterwards.
+
+**Not verified with real embeddings: the OpenAI account has no credits.**
+The first embeddings call came back `429 insufficient_quota`, and so would
+every plan. What was checked:
+
+- 24 new tests, 445 in all, with a bag-of-words fake embedder.
+- Every SQL statement, against the real pgvector in the api container,
+  using a scripted LLM and 1536-dimension vectors: remember three facts,
+  repeat one (counted, not copied), recall for Kerala (the preference plus
+  the Kerala place only), replace "vegetarian" with "eats fish".
+- On the page: the browser id is created and sent, the server accepts it
+  (202), and the job stops at the first OpenAI call.
+
+The cut-off of 0.35 is a guess until real scores are logged. Each recall
+logs every place's score, kept or not.
+
 ---
 
 ## Where things stand
@@ -1399,9 +1486,10 @@ pausing and resuming would need the graph checkpointed (see Step 45).
 | Travel data | ✅ **Flights and hotels are real** under `TRAVELMATE_PROVIDER=live` (Google Flights and Google Hotels via SerpApi, two accounts, 250 searches/month each), each through a retry and fallback chain and labelled with where it came from. A route step picks the towns and airports first; hotels are searched per town, 3★ and up, no hostels. Attractions and weather have no real source and are no longer used. `.env` is on `live` |
 | MCP | ✅ Three clients (SerpApi — flights; Google Maps Grounding Lite — places and routes; Tavily — standalone), two servers (AviationStack — now keyless, weather) |
 | Currency | ✅ Rupee-native, with legacy USD trips preserved |
-| Tests | ✅ 421 passing in Docker, `ruff` clean |
+| Tests | ✅ 445 passing in Docker, `ruff` clean |
 | Evals | ✅ 25 cases against the real models (`evals/`), 24 pass; the Kerala monsoon caution needs gpt-4o for the parser (a pending decision) |
-| Guardrails | ✅ Input guardrail in the parser call (refuse not-travel, harmful, impossible; warn on cautions); budget check in code. ❌ No access control, rate limits or spend caps yet |
+| Memory | ✅ Short-term per agent (Step 45). ✅ Long-term per browser (Step 49): facts about the traveller in pgvector, recalled before each plan. Not yet run with real embeddings (no OpenAI credits) |
+| Guardrails | ✅ Input guardrail in the parser call (refuse not-travel, harmful, impossible; warn on cautions); budget check in code. The app and database listen only on this machine. ❌ No login, rate limits or spend caps yet |
 | GitHub | ✅ Pushed to `shanksri/Travelmate.ai` (public) over SSH |
 | Running it | Docker (`docker compose up -d api`; tests with `docker compose run --rm tests`). Windows Smart App Control blocks the local `.venv` |
 
@@ -1440,7 +1528,7 @@ browser id first, and move to an account if login comes later.
 | # | Plan | Status |
 |---|---|---|
 | 1 | **Short-term memory per agent.** A checkpointer for the revision agent; private memory for the itinerary agent's retries. | ✅ Done: Step 45 |
-| 2 | **Long-term memory with semantic search.** After a trip is saved or changed, an LLM step pulls out facts worth keeping ("vegetarian", "dislikes early flights"); each is embedded (`text-embedding-3-small`) and stored with pgvector in the existing Postgres. Before planning, the most similar ones above a cut-off go into the prompts. | Planned |
+| 2 | **Long-term memory with semantic search.** After a trip is saved or changed, an LLM step pulls out facts worth keeping ("vegetarian", "dislikes early flights"); each is embedded (`text-embedding-3-small`) and stored with pgvector in the existing Postgres. Before planning, the most similar ones above a cut-off go into the prompts. | ✅ Built: Step 49. Preferences are always recalled, places by similarity. The cut-off needs tuning on real scores |
 | 3 | **Semantic cache for itinerary drafts.** Reuse a draft when a new request means the same as an old one. Hard fields (destination, day count) must match exactly; similarity decides only the soft parts ("5 days Kerala" and "6 days Kerala" embed almost identically). Log every hit, miss and score. | Planned |
 
 ### Features
@@ -1466,9 +1554,7 @@ What the review found that isn't built yet, most serious first.
 
 **Access and spending** (matters once anyone else can reach the app):
 
-- **Listen only on this machine.** Docker publishes the app (`8000`) and
-  Postgres (`5433`, password `travelmate`) on every network interface, so
-  anyone on the same Wi-Fi can use the app and spend the keys. Bind both to
+- ~~**Listen only on this machine.**~~ Done in Step 49: both bind to
   `127.0.0.1`.
 - **Login, then ownership.** `GET /trips` lists every trip and anyone can
   revise any of them. Sign in with Google before going online (see the
